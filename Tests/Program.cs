@@ -163,13 +163,13 @@ await using (var api = new Server(settings, backend, gate))
     await Expect(client.GetAsync("/v1/status"), 404, "removed /v1/status");
     await Expect(client.GetAsync("/v1/metrics"), 404, "removed /v1/metrics");
     await Expect(client.PostAsJsonAsync("/v1/powershell", new { command = "echo hi" }), 403, "powershell disabled when AllowShell=false");
-    await Expect(client.PostAsJsonAsync("/v1/cmd", new { command = "echo hi" }), 403, "cmd disabled when AllowShell=false");
-    await Expect(client.PostAsJsonAsync("/v1/pwsh", new { command = "echo hi" }), 403, "pwsh disabled when AllowShell=false");
+    await Expect(client.PostAsJsonAsync("/v1/cmd", new { command = "echo hi" }), 404, "removed /v1/cmd when AllowShell=false");
+    await Expect(client.PostAsJsonAsync("/v1/pwsh", new { command = "echo hi" }), 404, "removed /v1/pwsh when AllowShell=false");
     await Expect(client.GetAsync("/v1/fs?path=C:\\test.txt"), 403, "fs disabled when AllowShell=false");
 
     using var spec = await client.GetFromJsonAsync<JsonDocument>("/v1/openapi.json");
     var paths = spec!.RootElement.GetProperty("paths");
-    Check(paths.EnumerateObject().Count() == 21 &&
+    Check(paths.EnumerateObject().Count() == 19 &&
           paths.TryGetProperty("/v1/foreground/acquire", out _) &&
           paths.TryGetProperty("/v1/foreground/try_acquire", out _) &&
           paths.TryGetProperty("/v1/foreground/extend", out _) &&
@@ -177,9 +177,13 @@ await using (var api = new Server(settings, backend, gate))
           paths.TryGetProperty("/v1/uia/tree", out _) &&
           paths.TryGetProperty("/v1/wgc/screenshot", out _) &&
           paths.TryGetProperty("/v1/powershell", out _) &&
-          paths.TryGetProperty("/v1/cmd", out _) &&
-          paths.TryGetProperty("/v1/pwsh", out _) &&
-          paths.TryGetProperty("/v1/fs", out _), "OpenAPI contract (21 port-grouped paths)");
+          !paths.TryGetProperty("/v1/cmd", out _) &&
+          !paths.TryGetProperty("/v1/pwsh", out _) &&
+          paths.TryGetProperty("/v1/fs", out _), "OpenAPI contract (19 port-grouped paths)");
+    var shells = spec.RootElement.GetProperty("components").GetProperty("responses").GetProperty("ShellOutput")
+        .GetProperty("content").GetProperty("application/json").GetProperty("schema")
+        .GetProperty("properties").GetProperty("shell").GetProperty("enum");
+    Check(shells.GetArrayLength() == 1 && shells[0].GetString() == "powershell", "OpenAPI supports only Windows PowerShell");
 
     await Expect(client.GetAsync("/v1/foreground?token=ignored"), 400, "unexpected query parameter");
     await Expect(client.GetAsync("/v1/uia/tree?depth=99"), 400, "depth limit");
@@ -1019,7 +1023,7 @@ foreach (var takeover in new[] { false, true })
         "a later takeover reaches the original subscriber after a request timeout");
 }
 
-// Shell ports work WITHOUT foreground mutex, and plain HTTP works on non-loopback (0.0.0.0)
+// PowerShell and file transfer work without a foreground lease on a non-loopback listener.
 var lan = new Settings("0.0.0.0", FreePort(), secret);
 Check(lan.AllowShell, "shell enabled by default");
 await using (var server = new Server(lan, backend))
@@ -1028,16 +1032,16 @@ await using (var server = new Server(lan, backend))
     server.Resume();
     using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{lan.Port}") };
     Check((await client.PostAsJsonAsync("/v1/powershell", new { command = "whoami" })).StatusCode == HttpStatusCode.Unauthorized, "powershell requires auth");
-    Check((await client.PostAsJsonAsync("/v1/cmd", new { command = "whoami" })).StatusCode == HttpStatusCode.Unauthorized, "cmd requires auth");
-    Check((await client.PostAsJsonAsync("/v1/pwsh", new { command = "whoami" })).StatusCode == HttpStatusCode.Unauthorized, "pwsh requires auth");
 
     client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
     Check((await client.PostAsJsonAsync("/v1/powershell", new { command = "Get-Date", workingDirectory = @"C:\Users" })).IsSuccessStatusCode
-        && backend.Last == new RunShellCommand("powershell", "Get-Date", @"C:\Users"), "powershell without mutex");
-    Check((await client.PostAsJsonAsync("/v1/cmd", new { command = "dir" })).IsSuccessStatusCode
-        && backend.Last == new RunShellCommand("cmd", "dir"), "cmd without mutex");
-    Check((await client.PostAsJsonAsync("/v1/pwsh", new { command = "$PSVersionTable" })).IsSuccessStatusCode
-        && backend.Last == new RunShellCommand("pwsh", "$PSVersionTable"), "pwsh without mutex");
+        && backend.Last is RunShellCommand("Get-Date", @"C:\Users") { Shell: "powershell" }, "powershell without mutex");
+    foreach (var path in new[] { "/v1/cmd", "/v1/pwsh" })
+    {
+        using var response = await client.PostAsJsonAsync(path, new { command = "whoami" });
+        Check(response.StatusCode == HttpStatusCode.NotFound && backend.Last is RunShellCommand("Get-Date", _),
+            $"removed {path} returns 404 without dispatch when AllowShell=true");
+    }
 
     // Client disconnect cancels running shell command cleanly
     backend.ResetWait();
@@ -1087,7 +1091,10 @@ await using (var server = new Server(lan, backend))
         new { command = new string('x', 8193) },
         new { command = "echo hi", timeoutSeconds = 30 },
         new { command = "echo hi", workingDirectory = "   " },
+        new { command = "echo hi", workingDirectory = new string('x', 1025) },
         new { command = "echo hi", shell = "powershell" },
+        new { command = "echo hi", shell = "cmd" },
+        new { command = "echo hi", shell = "pwsh" },
         new { command = "echo hi", extra = 1 } })
         Check((await client.PostAsJsonAsync("/v1/powershell", invalid)).StatusCode == HttpStatusCode.BadRequest, "reject invalid shell request");
 
@@ -1164,7 +1171,7 @@ sealed class TestDesktop : IDesktop
             Started.TrySetResult();
             await Continue.Task;
         }
-        if (command is TypeText("wait") or RunShellCommand(_, "wait", _))
+        if (command is TypeText("wait") or RunShellCommand("wait", _))
         {
             WaitToken = cancel;
             Started.TrySetResult();

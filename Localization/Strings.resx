@@ -68,10 +68,10 @@
     <value>Show token</value>
   </data>
   <data name="EnableShell" xml:space="preserve">
-    <value>Enable shell (PowerShell/cmd/pwsh) and file transfer</value>
+    <value>Enable PowerShell and file transfer</value>
   </data>
   <data name="ShellWarning" xml:space="preserve">
-    <value>When enabled, token holders can run arbitrary PowerShell, pwsh, or cmd commands and read/write files as this Windows user.</value>
+    <value>When enabled, token holders can run arbitrary PowerShell commands and read or write files as this Windows user.</value>
   </data>
   <data name="Save" xml:space="preserve">
     <value>Save</value>

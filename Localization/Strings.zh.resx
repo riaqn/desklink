@@ -68,10 +68,10 @@
     <value>显示令牌</value>
   </data>
   <data name="EnableShell" xml:space="preserve">
-    <value>启用命令行（PowerShell/cmd/pwsh）和文件传输</value>
+    <value>启用 PowerShell 和文件传输</value>
   </data>
   <data name="ShellWarning" xml:space="preserve">
-    <value>启用后，持有令牌的人可以当前 Windows 用户的身份执行任意 PowerShell、pwsh 或 cmd 命令，并读写文件。</value>
+    <value>启用后，持有令牌的人可以当前 Windows 用户的身份执行任意 PowerShell 命令，并读写文件。</value>
   </data>
   <data name="Save" xml:space="preserve">
     <value>保存</value>

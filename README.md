@@ -67,7 +67,7 @@ To suspend all API access, use **Pause access** in the tray.
 
 ## HTTP API (grouped by upstream control port)
 
-The app embeds [the OpenAPI 3.1 definition](Api/openapi.json) and serves it at `GET /v1/openapi.json`.
+The app embeds [the OpenAPI 3.1 definition](Api/openapi.json) and serves it at `GET /v1/openapi.json`. For the v1.5.0 downloads, see the [v1.5.0 API](https://github.com/riaqn/desklink/blob/v1.5.0/Api/openapi.json).
 
 | Port | Method and path | Lease header | Description |
 |---|---|:---:|---|
@@ -89,14 +89,12 @@ The app embeds [the OpenAPI 3.1 definition](Api/openapi.json) and serves it at `
 | `uia` | `POST /v1/uia/action` | Yes | `focus`, `invoke`, `read`, `setValue`, `select`, `toggle`, `expand`, `collapse`, `scroll`, `scrollIntoView` |
 | `wgc` | `GET /v1/wgc/screenshot` | Yes | PNG of the primary display by default, or `?display=`, `?window=`, `?foreground=true`. Optional `?cursor=true\|false` |
 | `powershell` | `POST /v1/powershell` | No | Run arbitrary Windows PowerShell 5.1 (`powershell.exe`) command |
-| `cmd` | `POST /v1/cmd` | No | Run arbitrary `cmd.exe` command |
-| `pwsh` | `POST /v1/pwsh` | No | Run arbitrary PowerShell 7+ (`pwsh.exe`) command when installed |
 | `fs` | `GET /v1/fs?path=` | No | Stream raw bytes of a local file (no size limit) |
 | `fs` | `PUT /v1/fs?path=` | No | Stream raw bytes to a local file (no size limit) |
 
 ### Shell and file endpoints
 
-Shell and file access is enabled by default (**Enable shell (PowerShell/cmd/pwsh) and file transfer** in tray settings). Each shell endpoint accepts `{"command":"...","workingDirectory":"..."}` (`command` 1–8192 chars, default working directory `%USERPROFILE%`) and returns `{"shell","exitCode","stdout","stderr","truncated"}` (UTF-8, 16384 chars per stream). Shell commands have no server-side timeout. Disconnecting the HTTP client or pausing DeskLink immediately terminates the process tree.
+The tray setting **Enable PowerShell and file transfer** is on by default. `POST /v1/powershell` accepts `{"command":"...","workingDirectory":"..."}` (`command` 1–8192 chars, default working directory `%USERPROFILE%`) and returns `{"shell","exitCode","stdout","stderr","truncated"}` (UTF-8, 16384 chars per stream). Shell commands have no server-side timeout. Disconnecting the HTTP client or pausing DeskLink immediately terminates the process tree.
 
 ## Verification and source builds
 

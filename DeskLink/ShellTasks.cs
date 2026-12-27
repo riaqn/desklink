@@ -25,100 +25,67 @@ internal static class ShellTasks
 
         var start = new ProcessStartInfo
         {
+            FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
             WorkingDirectory = workDir,
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
 
-        string? tempFile = null;
+        var script = "$ProgressPreference='SilentlyContinue'\n" +
+                     "$utf8 = New-Object Text.UTF8Encoding($false)\n" +
+                     "try { [Console]::InputEncoding=$utf8; [Console]::OutputEncoding=$utf8 } catch {}\n" +
+                     "$OutputEncoding=$utf8\n" + request.Command;
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        foreach (var arg in new[] { "-NoLogo", "-NonInteractive", "-NoProfile", "-EncodedCommand", encoded })
+            start.ArgumentList.Add(arg);
+
+        cancel.ThrowIfCancellationRequested();
+
+        Process job;
         try
         {
-            if (shell == "cmd")
-            {
-                tempFile = Path.Combine(Path.GetTempPath(), $"desklink-{Guid.NewGuid():N}.cmd");
-                var normalized = request.Command.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\r\n");
-                var script = "@echo off\r\nchcp 65001 >nul 2>nul\r\n" + normalized + "\r\n";
-                File.WriteAllText(tempFile, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                start.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-                start.Arguments = $"/d /s /c \"\"{tempFile}\"\"";
-            }
-            else
-            {
-                start.FileName = shell == "pwsh"
-                    ? ResolvePwsh()
-                    : Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-                var script = "$ProgressPreference='SilentlyContinue'\n" +
-                             "$utf8 = New-Object Text.UTF8Encoding($false)\n" +
-                             "try { [Console]::InputEncoding=$utf8; [Console]::OutputEncoding=$utf8 } catch {}\n" +
-                             "$OutputEncoding=$utf8\n" + request.Command;
-                var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-                foreach (var arg in new[] { "-NoLogo", "-NonInteractive", "-NoProfile", "-EncodedCommand", encoded })
-                    start.ArgumentList.Add(arg);
-            }
+            job = Process.Start(start) ?? throw ApiError.Conflict($"{shell} unavailable.");
+        }
+        catch (Win32Exception)
+        {
+            throw ApiError.Conflict($"{shell} is not installed or unavailable.");
+        }
 
-            cancel.ThrowIfCancellationRequested();
-
-            Process job;
+        using (job)
+        {
+            job.StandardInput.Close();
+            var stdout = new StreamCapture(16384);
+            var stderr = new StreamCapture(16384);
+            var outTask = stdout.ReadAsync(job.StandardOutput, cancel);
+            var errTask = stderr.ReadAsync(job.StandardError, cancel);
             try
             {
-                job = Process.Start(start) ?? throw ApiError.Conflict($"{shell} unavailable.");
+                await job.WaitForExitAsync(cancel);
+                try { await Task.WhenAll(outTask, errTask).WaitAsync(TimeSpan.FromMilliseconds(500), cancel); }
+                catch (TimeoutException) { }
             }
-            catch (Win32Exception)
+            catch (OperationCanceledException)
             {
-                throw ApiError.Conflict($"{shell} is not installed or unavailable.");
+                try { if (!job.HasExited) job.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException) { }
+                try { job.WaitForExit(500); } catch { }
+                throw;
             }
-
-            using (job)
+            finally
             {
-                job.StandardInput.Close();
-                var stdout = new StreamCapture(16384);
-                var stderr = new StreamCapture(16384);
-                var outTask = stdout.ReadAsync(job.StandardOutput, cancel);
-                var errTask = stderr.ReadAsync(job.StandardError, cancel);
-                try
-                {
-                    await job.WaitForExitAsync(cancel);
-                    try { await Task.WhenAll(outTask, errTask).WaitAsync(TimeSpan.FromMilliseconds(500), cancel); }
-                    catch (TimeoutException) { }
-                }
-                catch (OperationCanceledException)
-                {
-                    try { if (!job.HasExited) job.Kill(entireProcessTree: true); }
-                    catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException) { }
-                    try { job.WaitForExit(500); } catch { }
-                    throw;
-                }
-                finally
-                {
-                    try { job.StandardOutput.Close(); } catch { }
-                    try { job.StandardError.Close(); } catch { }
-                }
-                return new
-                {
-                    shell,
-                    exitCode = job.ExitCode,
-                    stdout = stdout.Text(),
-                    stderr = stderr.Text(),
-                    truncated = stdout.Truncated || stderr.Truncated
-                };
+                try { job.StandardOutput.Close(); } catch { }
+                try { job.StandardError.Close(); } catch { }
             }
+            return new
+            {
+                shell,
+                exitCode = job.ExitCode,
+                stdout = stdout.Text(),
+                stderr = stderr.Text(),
+                truncated = stdout.Truncated || stderr.Truncated
+            };
         }
-        finally
-        {
-            if (tempFile != null)
-            {
-                try { File.Delete(tempFile); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-    }
-
-    private static string ResolvePwsh()
-    {
-        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe");
-        return File.Exists(standard) ? standard : "pwsh.exe";
     }
 
     private sealed class StreamCapture(int cap)

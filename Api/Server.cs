@@ -239,7 +239,7 @@ public sealed class Server : IAsyncDisposable
                 await response.WriteAsJsonAsync(fgResult, Json, cancel);
                 return;
             }
-            if (path is "/v1/powershell" or "/v1/cmd" or "/v1/pwsh" or "/v1/fs" && !allowShell)
+            if (path is "/v1/powershell" or "/v1/fs" && !allowShell)
                 throw new ApiError(403, "Shell and file access is disabled in DeskLink settings.");
             if (request.Method == "PUT" && path == "/v1/fs")
             {
@@ -364,22 +364,17 @@ public sealed class Server : IAsyncDisposable
             Only();
             return await ReadBody<T>(request, cancel);
         }
-        async Task<RunShellCommand> ShellCommand(string shell)
-        {
-            var body = await Body<ShellBody>();
-            if (string.IsNullOrWhiteSpace(body.Command) || body.Command.Length > 8192)
-                throw ApiError.Bad("Command must be 1–8192 characters.");
-            if (body.WorkingDirectory != null &&
-                (string.IsNullOrWhiteSpace(body.WorkingDirectory) || body.WorkingDirectory.Length > 1024))
-                throw ApiError.Bad("Invalid workingDirectory.");
-            return new RunShellCommand(shell, body.Command, body.WorkingDirectory);
-        }
 
         switch (request.Method, request.Path.Value)
         {
-            case ("POST", "/v1/powershell"): return await ShellCommand("powershell");
-            case ("POST", "/v1/cmd"): return await ShellCommand("cmd");
-            case ("POST", "/v1/pwsh"): return await ShellCommand("pwsh");
+            case ("POST", "/v1/powershell"):
+                var body = await Body<ShellBody>();
+                if (string.IsNullOrWhiteSpace(body.Command) || body.Command.Length > 8192)
+                    throw ApiError.Bad("Command must be 1–8192 characters.");
+                if (body.WorkingDirectory != null &&
+                    (string.IsNullOrWhiteSpace(body.WorkingDirectory) || body.WorkingDirectory.Length > 1024))
+                    throw ApiError.Bad("Invalid workingDirectory.");
+                return new RunShellCommand(body.Command, body.WorkingDirectory);
             case ("GET", "/v1/fs"):
                 Only("path");
                 var readPath = Query("path") ?? throw ApiError.Bad("Missing path.");

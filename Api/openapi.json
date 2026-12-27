@@ -3,7 +3,7 @@
   "info": {
     "title": "DeskLink",
     "version": "1.5.0",
-    "description": "Tray-controlled Windows 11 desktop automation, shell and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Lease time continues through the local user dialog. GUI requests have a separate 20-second deadline."
+    "description": "Tray-controlled Windows 11 desktop automation, Windows PowerShell 5.1 and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Lease time continues through the local user dialog. GUI requests have a separate 20-second deadline."
   },
   "servers": [
     {
@@ -538,30 +538,6 @@
         }
       }
     },
-    "/v1/cmd": {
-      "post": {
-        "tags": ["cmd"],
-        "operationId": "runCmd",
-        "summary": "Execute an arbitrary cmd.exe command as the signed-in user. No foreground lease required.",
-        "requestBody": { "$ref": "#/components/requestBodies/ShellCommand" },
-        "responses": {
-          "200": { "$ref": "#/components/responses/ShellOutput" },
-          "default": { "$ref": "#/components/responses/Error" }
-        }
-      }
-    },
-    "/v1/pwsh": {
-      "post": {
-        "tags": ["pwsh"],
-        "operationId": "runPwsh",
-        "summary": "Execute an arbitrary PowerShell 7+ (pwsh.exe) command as the signed-in user when installed. No foreground lease required.",
-        "requestBody": { "$ref": "#/components/requestBodies/ShellCommand" },
-        "responses": {
-          "200": { "$ref": "#/components/responses/ShellOutput" },
-          "default": { "$ref": "#/components/responses/Error" }
-        }
-      }
-    },
     "/v1/fs": {
       "get": {
         "tags": ["fs"],
@@ -712,7 +688,7 @@
             "schema": {
               "type": "object",
               "properties": {
-                "shell": { "type": "string", "enum": ["powershell", "cmd", "pwsh"] },
+                "shell": { "type": "string", "enum": ["powershell"] },
                 "exitCode": { "type": "integer" },
                 "stdout": { "type": "string" },
                 "stderr": { "type": "string" },

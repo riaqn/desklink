@@ -31,11 +31,11 @@ if ($null -eq $fg.held -or $fg.owned -ne $false -or $null -eq $fg.remainingSecon
 Write-Host 'PASS authentication and foreground status'
 
 try {
-    $ps = Send-DeskLink 'powershell' @{command='Write-Output "DESKLINK_PS_OK"'}
-    if ($ps.exitCode -ne 0 -or $ps.stdout -ne 'DESKLINK_PS_OK') { throw 'PowerShell exec failed' }
-    $cmd = Send-DeskLink 'cmd' @{command='echo DESKLINK_CMD_OK'}
-    if ($cmd.exitCode -ne 0 -or $cmd.stdout -ne 'DESKLINK_CMD_OK') { throw 'cmd exec failed' }
-    Write-Host 'PASS shell execution (powershell and cmd) without foreground lease'
+    $ps = Send-DeskLink 'powershell' @{command='$PSVersionTable.PSVersion.ToString(2)'}
+    if ($ps.shell -cne 'powershell' -or $ps.exitCode -ne 0 -or $ps.stdout -ne '5.1' -or $ps.truncated -ne $false) {
+        throw 'Expected Windows PowerShell 5.1'
+    }
+    Write-Host 'PASS Windows PowerShell 5.1 execution without foreground lease'
 }
 catch {
     if ($_.Exception.Response.StatusCode -ne 403) { throw }

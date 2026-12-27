@@ -13,8 +13,10 @@ public sealed class ApiError(int status, string message, string? code = null, st
 
 public abstract record Command;
 public sealed record ListWindows : Command;
-public sealed record RunShellCommand(string Shell, string Command,
-    string? WorkingDirectory = null) : Command;
+public sealed record RunShellCommand(string Command, string? WorkingDirectory = null) : Command
+{
+    public string Shell => "powershell";
+}
 public sealed record ReadFileCommand(string Path) : Command;
 public sealed record WriteFileCommand(string Path, Stream Body) : Command;
 public sealed record BinaryResult(string ContentType, byte[] Data);
