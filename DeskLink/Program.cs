@@ -20,116 +20,53 @@ internal sealed class Tray : ApplicationContext
 {
     private readonly Desktop desktop = new();
     private readonly ForegroundHost foregroundHost = new();
-    private readonly ForegroundGate foreground;
+    private readonly Listener listener;
     private readonly ContextMenuStrip menu = new();
-    private readonly ToolStripMenuItem status = new() { Enabled = false };
-    private readonly ToolStripMenuItem pause = new(Strings.PauseAccess);
-    private readonly ToolStripMenuItem copy = new(Strings.CopyToken);
     private readonly Icon icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
     private readonly NotifyIcon tray;
-    private Preferences preferences = Preferences.Default();
-    private Server? server;
-    private bool paused;
     private bool editing;
     private bool exiting;
 
     internal Tray()
     {
-        foreground = new ForegroundGate(foregroundHost);
+        var foreground = new ForegroundGate(foregroundHost);
         foregroundHost.Attach(foreground);
-        menu.Items.Add(status);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(pause);
-        menu.Items.Add(copy);
+        static void Save(Settings settings) => Preferences.Prepare(settings).Save();
+        Listener CreateListener(Settings settings) => new(settings, desktop, foreground, Save);
         menu.Items.Add(Strings.SettingsMenu, null, (_, _) => Configure());
-        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Strings.Exit, null, (_, _) => ExitThread());
         menu.Opening += (_, args) => { args.Cancel = editing || exiting; };
-        pause.Click += (_, _) =>
-        {
-            paused = !paused;
-            if (paused) server?.Pause();
-            else server?.Resume();
-            UpdateStatus();
-        };
-        copy.Click += (_, _) =>
-        {
-            try { Clipboard.SetText(preferences.Token); }
-            catch { Alert(Strings.ClipboardBusy); }
-        };
         tray = new NotifyIcon { ContextMenuStrip = menu, Icon = icon, Text = Strings.Starting, Visible = true };
         tray.DoubleClick += (_, _) => Configure();
         try
         {
-            preferences = Preferences.Load();
-            var ready = Preferences.Prepare(preferences.Validate());
-            ready.Save();
-            preferences = ready;
-            Start();
+            listener = CreateListener(Preferences.Load().Validate());
+            Save(listener.Current);
+            listener.Start();
         }
-        catch (Exception e) { Alert(string.Format(Strings.ApiOffline, UiErrors.Describe(e))); }
+        catch (Exception e)
+        {
+            listener ??= CreateListener(Preferences.Default().Validate());
+            tray.ShowBalloonTip(5000, "DeskLink", string.Format(Strings.ApiOffline, UiErrors.Describe(e)), ToolTipIcon.Warning);
+        }
         UpdateStatus();
     }
 
-    private void Alert(string message) =>
-        tray.ShowBalloonTip(5000, "DeskLink", message, ToolTipIcon.Warning);
-
     private void UpdateStatus()
     {
-        var state = server == null ? Strings.Offline : paused ? Strings.Paused : Strings.Listening;
-        status.Text = $"{state} · {preferences.Validate().Url}";
-        tray.Text = string.Format(Strings.TrayStatus, state, preferences.Port);
-        tray.Icon = server == null || paused ? SystemIcons.Warning : icon;
-        pause.Text = paused ? Strings.ResumeAccess : Strings.PauseAccess;
-        copy.Enabled = pause.Enabled = server != null;
-    }
-
-    private void Start()
-    {
-        var settings = preferences.Validate();
-        try
-        {
-            server = new Server(settings, desktop, foreground);
-            Task.Run(server.StartAsync).GetAwaiter().GetResult();
-            if (!paused && !editing) server.Resume();
-        }
-        catch { Stop(); throw; }
-    }
-
-    private void Stop()
-    {
-        var old = server;
-        server = null;
-        old?.Pause();
-        if (old != null) Task.Run(async () => await old.DisposeAsync()).GetAwaiter().GetResult();
+        var state = listener.IsRunning ? Strings.Listening : Strings.Offline;
+        tray.Text = string.Format(Strings.TrayStatus, state, listener.Current.Url);
+        tray.Icon = listener.IsRunning ? icon : SystemIcons.Warning;
     }
 
     private void Configure()
     {
         if (editing || exiting) return;
         editing = true;
-        server?.Pause();
         try
         {
-            using var dialog = new SettingsDialog(preferences, icon);
-            if (dialog.ShowDialog() != DialogResult.OK) return;
-            var next = Preferences.Prepare(dialog.Result!);
-            var previous = preferences;
-            var restart = server != null;
-            Stop();
-            try
-            {
-                preferences = next;
-                Start();
-                next.Save();
-            }
-            catch
-            {
-                Stop();
-                preferences = previous;
-                if (restart) Start();
-                throw;
-            }
+            using var dialog = new SettingsDialog(listener.Current, icon);
+            listener.Apply(dialog.ShowDialog() == DialogResult.OK ? dialog.Result : null);
         }
         catch (Exception e)
         {
@@ -139,7 +76,6 @@ internal sealed class Tray : ApplicationContext
         finally
         {
             editing = false;
-            if (!paused) server?.Resume();
             UpdateStatus();
         }
     }
@@ -150,7 +86,7 @@ internal sealed class Tray : ApplicationContext
         {
             exiting = true;
             tray.Visible = false;
-            Stop();
+            listener.Dispose();
             foregroundHost.Dispose();
             desktop.Dispose();
             tray.Dispose();

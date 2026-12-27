@@ -21,7 +21,108 @@ static int FreePort()
     return ((IPEndPoint)socket.LocalEndpoint).Port;
 }
 
+async Task<SseItem<string>> Next(IAsyncEnumerator<SseItem<string>> events, string name)
+{
+    Check(await events.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)) &&
+        events.Current.EventType == name, "SSE " + name);
+    return events.Current;
+}
+
 LocalizationTests.Run(Check);
+
+{
+    var original = new Settings("::1", 47831, Settings.GenerateToken());
+    var edit = new DeskLink.SettingsEdit(original);
+    bool Changed() => edit.HasChanges("::1", "47831", true);
+    Check(!Changed() && !edit.HasChanges(" 0:0:0:0:0:0:0:1 ", "047831", true),
+        "restart disabled for unchanged or equivalent settings");
+    Check(edit.HasChanges("0.0.0.0", "47831", true) && edit.HasChanges("::1", "47832", true) &&
+          edit.HasChanges("::1", "47831", false) && !Changed(),
+        "address, port and permissions enable restart until reverted");
+    Check(edit.Build("0.0.0.0", 47832, false).Token == original.Token, "ordinary edits preserve the active token");
+
+    void FailCopy()
+    {
+        try { edit.RegenerateAndCopy(_ => throw new System.Runtime.InteropServices.ExternalException()); }
+        catch (System.Runtime.InteropServices.ExternalException) { return; }
+        throw new Exception("Expected clipboard failure");
+    }
+    FailCopy();
+    Check(!Changed(), "a failed copy leaves restart disabled");
+    string? copied = null;
+    edit.RegenerateAndCopy(value => copied = value);
+    Check(Changed() && copied != original.Token && edit.Build("::1", 47831, true).Token == copied,
+        "regeneration stages the copied token without changing the running settings");
+    var first = copied;
+    edit.RegenerateAndCopy(value => copied = value);
+    FailCopy();
+    Check(first != copied && edit.Build("::1", 47831, true).Token == copied,
+        "only the last successful copy is staged for restart");
+    Check(!new DeskLink.SettingsEdit(original).HasChanges("::1", "47831", true),
+        "discarding the dialog discards its pending token");
+}
+
+{
+    var original = new Settings("127.0.0.1", FreePort(), Settings.GenerateToken());
+    var replacement = new Settings("127.0.0.1", original.Port, Settings.GenerateToken());
+    using var client = new HttpClient { BaseAddress = new Uri(original.Url), Timeout = TimeSpan.FromSeconds(5) };
+    int Status(string token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/v1/foreground");
+        request.Headers.Authorization = new("Bearer", token);
+        using var response = client.Send(request);
+        return (int)response.StatusCode;
+    }
+
+    var local = new ForegroundGate();
+    var saved = original;
+    int attempts = 0;
+    bool failSave = false;
+    using var listener = new DeskLink.Listener(original, new TestDesktop(), local, next =>
+    {
+        attempts++;
+        Check(Status(next.Token) == 503, "the replacement listener remains paused during save");
+        if (failSave) throw new IOException("Save failed");
+        saved = next;
+    });
+    bool Active(Settings expected, string rejected) =>
+        listener.IsRunning && listener.Current.Url == expected.Url && listener.Current.Token == expected.Token &&
+        saved.Token == expected.Token && Status(expected.Token) == 200 && Status(rejected) == 401;
+
+    listener.Start();
+    using var acquire = new HttpRequestMessage(HttpMethod.Post, "/v1/foreground/acquire")
+    {
+        Content = JsonContent.Create(new { name = "Assistant", intent = "Check settings", seconds = 60 })
+    };
+    acquire.Headers.Authorization = new("Bearer", original.Token);
+    acquire.Headers.Accept.Add(new("text/event-stream"));
+    using var stream = await client.SendAsync(acquire, HttpCompletionOption.ResponseHeadersRead);
+    await using var events = SseParser.Create(await stream.Content.ReadAsStreamAsync()).EnumerateAsync().GetAsyncEnumerator();
+    var grant = JsonSerializer.Deserialize<JsonElement>((await Next(events, "acquired")).Data);
+    var leaseId = grant.GetProperty("leaseId").GetString()!;
+    listener.Apply(null);
+    listener.Apply(new Settings("127.0.0.1", original.Port, original.Token));
+    Check(attempts == 0 && local.RemainingSeconds(leaseId) > 0 && Active(original, replacement.Token),
+        "cancel and unchanged settings preserve the lease and original token without saving");
+    listener.Apply(replacement);
+    await Next(events, "released");
+    Check(attempts == 1 && local.RemainingSeconds(leaseId) == 0 && Active(replacement, original.Token),
+        "restart releases the lease and accepts only the saved replacement token");
+
+    var rejected = Settings.GenerateToken();
+    failSave = true;
+    try { listener.Apply(new Settings("127.0.0.1", original.Port, rejected)); throw new Exception("Expected save failure"); }
+    catch (IOException) { }
+    Check(attempts == 2 && Active(replacement, rejected), "failed save restores the last working listener and token");
+
+    failSave = false;
+    using var occupied = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+    occupied.Start();
+    var unavailable = new Settings("127.0.0.1", ((IPEndPoint)occupied.LocalEndpoint).Port, rejected);
+    try { listener.Apply(unavailable); throw new Exception("Expected bind failure"); }
+    catch (Exception ex) when (ex is IOException or SocketException) { }
+    Check(attempts == 2 && Active(replacement, rejected), "failed bind restores the saved listener without saving");
+}
 
 {
     var local = new ForegroundGate();
@@ -323,12 +424,6 @@ await using (var api = new Server(settings, backend, gate))
         Check(response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType == "text/event-stream",
             "acquire opens authenticated SSE");
         return response;
-    }
-    async Task<SseItem<string>> Next(IAsyncEnumerator<SseItem<string>> events, string name)
-    {
-        Check(await events.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)) &&
-            events.Current.EventType == name, "SSE " + name);
-        return events.Current;
     }
     async Task<string> StreamId(IAsyncEnumerator<SseItem<string>> events, int seconds = 60) =>
         GrantId(JsonSerializer.Deserialize<JsonElement>((await Next(events, "acquired")).Data), seconds);

@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $base = "http://127.0.0.1:$Port/v1"
-$secure = Read-Host 'Paste the token from the DeskLink tray menu' -AsSecureString
+$secure = Read-Host 'Paste the active DeskLink token' -AsSecureString
 $headers = @{Authorization = 'Bearer ' + [Net.NetworkCredential]::new('', $secure).Password}
 
 function Read-DeskLink([string]$Path) {

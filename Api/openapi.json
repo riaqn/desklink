@@ -3,7 +3,7 @@
   "info": {
     "title": "DeskLink",
     "version": "2.0.0",
-    "description": "Control a Windows 11 desktop, run Windows PowerShell 5.1 commands and transfer files. Send Authorization: Bearer <token> on every request.\n\nRead GET /v1/foreground for the user's Windows display language and desktop availability. To control the desktop, POST your name, task intent and requested seconds to /v1/foreground/try_acquire for an immediate decision or /v1/foreground/acquire to wait. Check held before using the returned leaseId. The user sees your name and task on every monitor.\n\nSend the leaseId in X-DeskLink-Lease on every user32, uia and wgc request, including reads and screenshots. Run one desktop operation at a time. GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. The clock keeps running while the user decides whether to take over. Stop if the user takes over. Release control promptly with POST /v1/foreground/release and the lease header.\n\nSet deadlines in your client. Operations have no fixed server-side time limit. Disconnecting or pausing cancels pending work, but an action sent to Windows may already have happened. Check the desktop before retrying. PowerShell and file transfers require no lease and may be disabled in Settings."
+    "description": "Control a Windows 11 desktop, run Windows PowerShell 5.1 commands and transfer files. Send Authorization: Bearer <token> on every request.\n\nRead GET /v1/foreground for the user's Windows display language and desktop availability. To control the desktop, POST your name, task intent and requested seconds to /v1/foreground/try_acquire for an immediate decision or /v1/foreground/acquire to wait. Check held before using the returned leaseId. The user sees your name and task on every monitor.\n\nSend the leaseId in X-DeskLink-Lease on every user32, uia and wgc request, including reads and screenshots. Run one desktop operation at a time. GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. The clock keeps running while the user decides whether to take over. Stop if the user takes over. Release control promptly with POST /v1/foreground/release and the lease header.\n\nSet deadlines in your client. Operations have no fixed server-side time limit. Disconnecting, restarting the DeskLink server or exiting DeskLink cancels pending work, but an action sent to Windows may already have happened. Check the desktop before retrying. PowerShell and file transfers require no lease and may be disabled in Settings."
   },
   "servers": [
     {
@@ -710,7 +710,7 @@
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
       },
       "ShellOutput": {
-        "description": "PowerShell exited and output capture finished. Client disconnect or tray pause cancels the wait and requests termination of a running PowerShell process tree.",
+        "description": "PowerShell exited and output capture finished. Disconnecting, restarting the DeskLink server or exiting DeskLink cancels the wait and requests termination of a running PowerShell process tree.",
         "content": {
           "application/json": {
             "schema": {

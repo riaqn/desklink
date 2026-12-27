@@ -8,6 +8,8 @@
     <ProjectReference Include="../Localization/Localization.csproj" />
     <Compile Include="../DeskLink/BannerText.cs" Link="BannerText.cs" />
     <Compile Include="../DeskLink/UiErrors.cs" Link="UiErrors.cs" />
+    <Compile Include="../DeskLink/SettingsEdit.cs" Link="SettingsEdit.cs" />
+    <Compile Include="../DeskLink/Listener.cs" Link="Listener.cs" />
     <Compile Include="../DeskLink/InterventionKeys.cs" Link="InterventionKeys.cs" />
     <Compile Include="../DeskLink/InterventionFocus.cs" Link="InterventionFocus.cs" />
   </ItemGroup>

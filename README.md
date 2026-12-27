@@ -9,20 +9,32 @@ DeskLink lets an AI assistant use your PC. A banner shows the task and time left
 ## Install DeskLink
 
 1. Download v2.0.0 for [Intel or AMD (x64)](https://github.com/riaqn/desklink/releases/download/v2.0.0/DeskLink-win-x64.zip) or [Windows on Arm (ARM64)](https://github.com/riaqn/desklink/releases/download/v2.0.0/DeskLink-win-arm64.zip).
-2. In the download folder, open PowerShell and run `Get-FileHash .\DeskLink-win-x64.zip` using your ZIP's filename. Compare the result with [SHA256SUMS.txt](https://github.com/riaqn/desklink/releases/download/v2.0.0/SHA256SUMS.txt). Stop if they differ.
+2. In the download folder, open PowerShell and run `Get-FileHash .\DeskLink-win-x64.zip` using your ZIP's filename. Compare the hash with the entry for your ZIP in [SHA256SUMS.txt](https://github.com/riaqn/desklink/releases/download/v2.0.0/SHA256SUMS.txt), ignoring letter case. Stop if the hashes differ.
 3. Extract the ZIP and run **DeskLink.exe** as your usual Windows user. Windows may warn that the app is unsigned.
-4. Right-click the monitor icon near the clock. If you don't see it, expand the hidden icons.
+4. Right-click the monitor icon near the clock to see **Settings…** and **Exit**. If you don't see the icon, expand the hidden icons.
 
 ## Connect your assistant
 
+On the PC running DeskLink, right-click the monitor icon and open **Settings…**.
+
 - **If the assistant runs on this PC**, keep the default address `http://127.0.0.1:47831`.
-- **If it runs on another device**, open **Settings…** on the PC running DeskLink. Under **Listening IP address**, choose this PC's LAN or VPN address and select **Save**.
+- **If it runs on another device**, choose this PC's LAN or VPN address under **Listening IP address**. If you select `0.0.0.0` or `::`, use the PC's actual LAN or VPN address in the assistant's URL.
+- **For desktop control only**, clear **Enable PowerShell and file transfer**.
 
-If the assistant only needs desktop control, clear **Enable PowerShell and file transfer** in **Settings…** and save.
+**Keep the token out of chats and logs.** If it leaks, block untrusted clients from reaching this PC before copying a replacement. Clients with PowerShell access can read the clipboard.
 
-In your assistant's connection settings, enter the address shown beside **Listening** in the tray menu. Choose **Copy token** from that menu and paste it into the token field.
+### If you see “Restart to apply changes”
 
-**Keep the token out of chats and logs.** If it leaks, open **Settings…**, choose **Generate new token**, save and update your assistant.
+Existing connections stay active while you edit. **Cancel** discards all changes and keeps the old token valid.
+
+1. **For initial setup or to replace the token**, choose **Regenerate and copy** next to **Bearer token**. DeskLink copies a new token to the clipboard without displaying it. Skip this step for other changes.
+2. Choose **Restart to apply changes**. The button is available only after a change. Restarting disconnects all clients, ends desktop control and activates any new token.
+3. If you regenerated the token, paste it into each trusted client's connection settings. Otherwise, existing clients keep their token.
+4. Hover over the monitor icon to see the full URL next to **Listening**. Enter it in your assistant's connection settings.
+
+### If you see “Save” (v2.0.0 ZIP)
+
+To replace a leaked token, choose **Generate new token** before saving. Click **Save** to apply changes. Right-click the monitor icon to see the URL and choose **Copy token**. Enter the URL and current token in your assistant's connection settings.
 
 ## Take back control
 
@@ -34,8 +46,8 @@ Move the mouse, click, scroll or press a key. DeskLink pauses desktop actions an
 
 **After 10 seconds without further input, the assistant resumes automatically.** Any new mouse or keyboard input cancels that countdown. The assistant's time keeps running while you decide.
 
-## Pause all access
+## Stop all access
 
 After you take over, the assistant can request control again. Background commands and file transfers can continue.
 
-Choose **Pause access** from the tray menu to block all requests. To allow access again, choose **Resume access** or restart DeskLink. Choose **Exit** to close the app.
+To stop all access until you start DeskLink again, choose **Exit** from the tray menu.

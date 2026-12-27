@@ -35,10 +35,11 @@ internal static class LocalizationTests
                 "Chinese banner uses the supplied name and avoids repeating 正在");
             check(BannerText.Format(new("Atlas", "检查打印机"), 330, restoring: true) == "1 秒后继续操作",
                 "Chinese cooldown is independent of the lease");
-            check(Strings.CopyToken == "复制令牌" && Strings.ContinueButton == "让 AI 继续操作",
+            check(Strings.SettingsMenu == "设置…" && Strings.Exit == "退出" && Strings.ContinueButton == "让 AI 继续操作",
                 "Chinese tray and interruption dialog");
-            check(string.Format(Strings.TrayStatus, Strings.Listening, 47831) == "DeskLink · 正在监听 · 端口 47831",
-                "Chinese tray status shows both state and port");
+            CheckTrayTooltip(check, "正在监听", "离线");
+            check(Strings.RegenerateAndCopy == "重新生成并复制" && Strings.RestartToApply == "重启并应用更改",
+                "Chinese settings actions");
             CheckValidation(check);
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-TW");
             check(Strings.TakeOverButton == "停止 AI 操作并接管电脑", "regional Chinese falls back to zh");
@@ -47,7 +48,7 @@ internal static class LocalizationTests
             foreach (var language in new[] { "en-US", "qaa", "" })
             {
                 CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
-                check(Strings.CopyToken == "Copy token" && Strings.ContinueButton == "Let AI continue",
+                check(Strings.SettingsMenu == "Settings…" && Strings.Exit == "Exit" && Strings.ContinueButton == "Let AI continue",
                     $"English UI for '{language}'");
                 check(BannerText.Format(new("Atlas", "Check printer"), 3723) == "Atlas is using this PC · Check printer · 1h 2m 3s left",
                     $"English countdown for '{language}'");
@@ -56,11 +57,24 @@ internal static class LocalizationTests
                 "English UI preserves the name and intent literally");
             check(BannerText.Format(new("Atlas", "Check"), 120, restoring: true) == "Resuming in 1 second",
                 "English cooldown is independent of the lease");
-            check(string.Format(Strings.TrayStatus, Strings.Listening, 47831) == "DeskLink · Listening · Port 47831",
-                "English tray status shows both state and port");
+            CheckTrayTooltip(check, "Listening", "Offline");
+            check(Strings.RegenerateAndCopy == "Regenerate and copy" && Strings.RestartToApply == "Restart to apply changes",
+                "English settings actions");
             CheckValidation(check);
         }
         finally { CultureInfo.CurrentUICulture = original; }
+    }
+
+    private static void CheckTrayTooltip(Action<bool, string> check, string listening, string offline)
+    {
+        var local = new Settings("127.0.0.1", 47831, Settings.GenerateToken());
+        check(string.Format(Strings.TrayStatus, Strings.Listening, local.Url) == $"DeskLink · {listening} · http://127.0.0.1:47831",
+            $"Tray tooltip shows {listening} and the full URL");
+        const string address = "2001:db80:1234:5678:9abc:def0:1234:5678";
+        var ipv6 = new Settings(address, 65535, local.Token);
+        var tooltip = string.Format(Strings.TrayStatus, Strings.Offline, ipv6.Url);
+        check(tooltip == $"DeskLink · {offline} · http://[{address}]:65535" && tooltip.Length <= 127,
+            $"Tray tooltip fits {offline} and the full IPv6 URL");
     }
 
     private static void CheckValidation(Action<bool, string> check)
