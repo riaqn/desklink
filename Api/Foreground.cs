@@ -7,7 +7,10 @@ public sealed record ForegroundTask(string Name, string Intent);
 
 public interface IForegroundHost
 {
-    void OnAcquired(long generation, ForegroundTask task);
+    // May be probed concurrently. Do not wait on the guard thread.
+    bool IsInputHeld() => false;
+    // Return false only for a local press that raced hook installation.
+    bool TryAcquire(long generation, ForegroundTask task);
     void OnTaskChanged(long generation, ForegroundTask task);
     // Post teardown without waiting for the UI thread. Called under the gate lock.
     void OnReleased(long generation);
@@ -26,6 +29,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         internal ITimer? Timer;
         internal bool Expired;
         internal ForegroundTask? Banner;
+        internal bool PressedDuringSetup;
         internal bool UpdatingBanner;
         internal Intervention? Pending;
         internal Takeover? EndedBy;
@@ -197,12 +201,20 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
 
     // Called synchronously by the hook. Close admission immediately. Let any
     // native command already submitted finish before exposing the dialog.
-    public Intervention? Intervene(long gen, string input)
+    public Intervention? Intervene(long gen, string input, bool pressed = false)
     {
         lock (sync)
         {
             RemainingLocked();
             if (held == null || held.Generation != gen || held.Pending != null) return null;
+            // Until grant, pass all events through to Windows. Remember a press
+            // even if it arrived after the final key scan so its release gets
+            // through too. The grant checks this flag under the same lock.
+            if (held.Banner == null)
+            {
+                held.PressedDuringSetup |= pressed;
+                return null;
+            }
             var decision = held.Pending = new Intervention(input);
             SignalIfIdle();
             return decision;
@@ -223,62 +235,98 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
     public void Deny(Intervention decision, string? comment = null) =>
         End(new(decision.Input, string.IsNullOrWhiteSpace(comment) ? null : comment.Trim()), decision: decision);
 
-    internal async Task<(string? LeaseId, int RemainingSeconds)> AcquireAsync(
+    internal readonly record struct Acquisition(string? LeaseId, int RemainingSeconds, bool InputHeld = false);
+
+    internal async Task<Acquisition> AcquireAsync(
         ForegroundTask task, int seconds, Watch? watch, CancellationToken cancel,
         string? leaseId = null, bool tryOnly = false, Snapshot? start = null)
     {
         ValidateSeconds(seconds);
         var original = start ?? Capture();
+        bool activate = leaseId == null;
+        void CheckTakeover()
+        {
+            if (activate && original.Takeovers != takeovers)
+                throw Preempted(new(lastTakeoverReason!));
+        }
+
         while (true)
         {
             bool entered = await transition.WaitAsync(tryOnly ? 0 : Timeout.Infinite, cancel);
             Task? wait;
             try
             {
-                Hold current;
-                bool activate = leaseId == null;
+                Hold? current;
                 lock (sync)
                 {
                     cancel.ThrowIfCancellationRequested();
                     var left = RemainingLocked();
-                    if (activate && original.Takeovers != takeovers)
-                        throw Preempted(new(lastTakeoverReason!));
+                    CheckTakeover();
                     // Even during a banner update, reject stale IDs and report
                     // the balance of the hold that made this attempt busy.
                     wait = activate ? held?.Ended.Task : RequireOwner(leaseId, original).Pending?.Done.Task;
-                    if (!entered || (tryOnly && wait != null)) return (null, Seconds(left));
-                    current = held ??= new Hold(++generation, seconds);
-                    if (wait == null) current.UpdatingBanner = true;
+                    if (tryOnly && held?.Banner != null && (!entered || wait != null))
+                        return new(null, Seconds(left));
+                    current = held;
+                    if (wait == null && current != null) current.UpdatingBanner = true;
                 }
-                if (wait == null)
+                // Probe outside the lock, even if another request is installing
+                // hooks. A provisional hold has no lease time to report.
+                if (!entered || current == null)
                 {
-                    wait = CommitBanner(current, activate, task, seconds, watch, cancel);
-                    if (wait == null) return (current.LeaseId, seconds);
-                    if (tryOnly) return (null, RemainingSeconds(current.LeaseId));
+                    bool inputHeld = host?.IsInputHeld() == true;
+                    lock (sync)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        if (!entered)
+                        {
+                            // The competing request may have committed while we
+                            // were probing. Its lease or a takeover takes priority.
+                            var left = RemainingLocked();
+                            CheckTakeover();
+                            return held?.Banner == null ? new(null, 0, inputHeld) : new(null, Seconds(left));
+                        }
+                        if (!inputHeld)
+                            current = held = new Hold(++generation, seconds) { UpdatingBanner = true };
+                    }
+                }
+                if (current != null && wait == null)
+                {
+                    if (TryCommitBanner(current, activate, task, seconds, watch, cancel, out wait))
+                        return new(current.LeaseId, seconds);
+                    if (tryOnly && wait != null) return new(null, RemainingSeconds(current.LeaseId));
                 }
             }
             finally { if (entered) transition.Release(); }
             // Never keep the transition semaphore while waiting for another
             // client or the human at the PC. Both need to be able to finish.
-            await wait.WaitAsync(cancel);
+            if (wait != null) await wait.WaitAsync(cancel);
+            else if (tryOnly) return new(null, 0, InputHeld: true);
+            else
+            {
+                // Poll without hooks so Windows receives the original release.
+                await Task.Delay(TimeSpan.FromMilliseconds(50), clock, cancel);
+            }
         }
     }
 
     // The synchronous UI callbacks can trigger an intervention. Roll back an
     // interrupted refresh before the dialog opens, restoring both name and intent.
-    private Task? CommitBanner(Hold current, bool activate, ForegroundTask task, int seconds, Watch? watch, CancellationToken cancel)
+    private bool TryCommitBanner(Hold current, bool activate, ForegroundTask task, int seconds, Watch? watch,
+        CancellationToken cancel, out Task? wait)
     {
+        wait = null;
         Intervention? interrupted;
         try
         {
-            if (activate) host?.OnAcquired(current.Generation, task);
-            else host?.OnTaskChanged(current.Generation, task);
+            bool ready = !activate || host?.TryAcquire(current.Generation, task) != false;
+            if (!activate) host?.OnTaskChanged(current.Generation, task);
             lock (sync)
             {
                 RemainingLocked();
                 if (current != held) throw Ended(current);
-                interrupted = activate ? null : current.Pending;
-                if (!cancel.IsCancellationRequested && interrupted == null)
+                interrupted = current.Pending;
+                if (ready && !current.PressedDuringSetup && !cancel.IsCancellationRequested && interrupted == null)
                 {
                     SetDuration(current, clock.GetTimestamp(), TimeSpan.FromSeconds(seconds));
                     preemptReason = null;
@@ -287,7 +335,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
                     current.Listener?.End.TrySetResult(("replaced", null));
                     if (watch != null) watch.Generation = current.Generation;
                     current.Listener = watch;
-                    return null;
+                    return true;
                 }
             }
             if (activate) End();
@@ -308,7 +356,8 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
             }
         }
         cancel.ThrowIfCancellationRequested();
-        return interrupted!.Done.Task;
+        wait = interrupted?.Done.Task;
+        return false;
     }
 
     internal Task<object> ReleaseAsync(string? leaseId, CancellationToken cancel)

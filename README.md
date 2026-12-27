@@ -2,7 +2,7 @@
 
 [中文使用说明](使用说明.md)
 
-DeskLink lets an AI assistant use your PC. A banner shows the task and time left. You can [take back control](#take-back-control) at any time.
+DeskLink lets an AI assistant use your PC. The assistant can take control once you release all keys and mouse buttons. A banner shows the task and time left. You can [take back control](#take-back-control) at any time.
 
 **Use DeskLink only on this PC, a trusted private network or a VPN.** DeskLink sends your token and data in plain text. Anyone who can connect with the token can act as you. By default, they can also run PowerShell commands and read or change files.
 
@@ -46,7 +46,7 @@ Move the mouse, click, scroll or press a key. DeskLink pauses desktop actions an
 - Press **Esc** while the dialog is open to take over without sending a reason. If Esc opened the dialog, release it and press it again.
 - Choose **Let AI continue** and release any keys or mouse buttons. The task resumes after one second.
 
-**After 10 seconds without further input, the assistant resumes automatically.** Any new mouse or keyboard input cancels that countdown. The assistant's time keeps running while you decide.
+**If you leave the dialog untouched for 10 seconds, the assistant resumes automatically.** Any new mouse or keyboard input cancels that countdown. The assistant's time keeps running while you decide. You regain control if time runs out or you switch away from the dialog.
 
 ## Stop all access
 

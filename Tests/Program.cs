@@ -451,6 +451,17 @@ await using (var api = new Server(settings, backend, gate))
     await Expect(client.PostAsJsonAsync("/v1/foreground/intent", new { intent = "test" }), 404,
         "removed standalone intent endpoint");
     Check(host.Acquires == 0, "invalid acquire did not activate hooks");
+    host.InputHeld = true;
+    foreach (var stream in new[] { false, true })
+    {
+        var call = Send(HttpMethod.Post, tryPath, null, new { name = defaultName, intent = defaultIntent, seconds = 1 },
+            stream: stream);
+        var busy = (await Expect(call.WaitAsync(TimeSpan.FromSeconds(2)), 200, "try_acquire reports held input"))!.Value;
+        Check(!busy.GetProperty("held").GetBoolean() && busy.GetProperty("remainingSeconds").GetInt32() == 0 &&
+            busy.GetProperty("code").GetString() == "local_input_held" && !busy.TryGetProperty("leaseId", out _) &&
+            host.Acquires == 0 && gate.Capture().Current == null, "held input returns JSON without installing hooks or starting a lease");
+    }
+    host.InputHeld = false;
     await Acquire("acquire foreground", $" {defaultIntent} ", seconds: int.MaxValue, name: $"  {defaultName} ");
     Check(host.Acquires == 1 && host.Releases == 0, "host notified on acquire");
     Check(host.CurrentTask == defaultTask, "acquisition shows the trimmed agent name and intent");
@@ -478,12 +489,13 @@ await using (var api = new Server(settings, backend, gate))
         await Conflict(Send(HttpMethod.Post, path, "someone-else", new { name = "Other", intent = "update", seconds = 30 }),
             "invalid_lease", "non-owner refresh");
     Check(host.CurrentTask == defaultTask, "non-owner cannot change the agent name or intent");
+    host.InputHeld = true;
     foreach (var call in new[] {
         client.PostAsJsonAsync(tryPath, new { name = "Other", intent = "busy", seconds = 30 }),
         OpenStream("busy", tryOnly: true, name: "Other") })
     {
         var busy = (await Expect(call.WaitAsync(TimeSpan.FromSeconds(2)), 200, "busy try_acquire returns JSON promptly"))!.Value;
-        Check(!busy.GetProperty("held").GetBoolean() && !busy.TryGetProperty("leaseId", out _) &&
+        Check(!busy.GetProperty("held").GetBoolean() && !busy.TryGetProperty("leaseId", out _) && !busy.TryGetProperty("code", out _) &&
             busy.GetProperty("remainingSeconds").GetInt32() == int.MaxValue - 1 && host.CurrentTask == defaultTask &&
             backend.Last == null && host.Releases == 0, "busy try_acquire leaves the original lease untouched");
     }
@@ -506,6 +518,7 @@ await using (var api = new Server(settings, backend, gate))
     Check(host.CurrentTask is ("核对助手", "检查标签") && gate.RemainingSeconds(leaseId) == 20,
         "invalid acquire leaves the banner and lease duration unchanged");
     Check(host.Acquires == 1, "idempotent acquire does not re-install hooks");
+    host.InputHeld = false;
     foreach (var invalid in new object[] { new { }, new { seconds = 0 }, new { seconds = -1 },
         new { seconds = 1.5 }, new { seconds = "7" }, new { seconds = 7, intent = "update" }, new { seconds = 7, name = "Other" } })
         await Expect(OwnerPost(extendPath, invalid), 400, "invalid extension");
@@ -900,6 +913,8 @@ await using (var api = new Server(settings, backend, gate))
     }
 }
 
+await HeldInputTests.RunAsync(Check);
+
 // Headerless acquisition waits for release or expiry. Canceling a waiter
 // cannot affect the owner, and user takeover must stop all pending acquires.
 {
@@ -936,7 +951,7 @@ await using (var api = new Server(settings, backend, gate))
     var decision = local.Intervene(banner.LastAcquiredGen, "mouse")!;
     var takeover = local.AcquireAsync(new("D", "fourth"), 60, null, default);
     var busy = local.AcquireAsync(new("E", "try"), 60, null, default, tryOnly: true);
-    Check(await busy.WaitAsync(TimeSpan.FromSeconds(2)) is (null, 15) && !takeover.IsCompleted,
+    Check(await busy.WaitAsync(TimeSpan.FromSeconds(2)) is (null, 15, false) && !takeover.IsCompleted,
         "try_acquire returns the current balance immediately during a dialog");
     local.Deny(decision, "stop");
     try { await takeover.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("waiter took control after denial"); }
@@ -1095,7 +1110,7 @@ foreach (var takeover in new[] { false, true })
         {
             var busy = await local.AcquireAsync(new("A", "try"), 5, null, default, id, tryOnly: true)
                 .WaitAsync(TimeSpan.FromSeconds(2));
-            Check(busy is (null, 59), "try_acquire reports the active balance during a banner update");
+            Check(busy is (null, 59, false), "try_acquire reports the active balance during a banner update");
         }
         try
         {
@@ -1330,15 +1345,23 @@ sealed class TestForegroundHost : IForegroundHost
     public int Acquires, Releases;
     public long LastAcquiredGen, LastReleasedGen;
     public ForegroundTask? CurrentTask;
-    public Action? Activating, Updating;
+    public Action? Probing, Activating, Updating;
     public TaskCompletionSource? Released;
-    public void OnAcquired(long generation, ForegroundTask task)
+    public volatile bool InputHeld;
+    public bool IsInputHeld()
+    {
+        Probing?.Invoke();
+        return InputHeld;
+    }
+    public bool TryAcquire(long generation, ForegroundTask task)
     {
         if (generation <= LastAcquiredGen) throw new Exception("foreground generation did not advance");
         Acquires++;
         LastAcquiredGen = generation;
-        CurrentTask = task;
         Activating?.Invoke();
+        if (InputHeld) return false;
+        CurrentTask = task;
+        return true;
     }
     public void OnTaskChanged(long generation, ForegroundTask task)
     {

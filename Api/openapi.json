@@ -3,7 +3,7 @@
   "info": {
     "title": "DeskLink",
     "version": "2.0.0",
-    "description": "Control a Windows 11 desktop, run Windows PowerShell 5.1 commands and transfer files. Send Authorization: Bearer <token> on every request.\n\nRead GET /v1/foreground for the user's Windows display language and desktop availability. To control the desktop, POST your name, task intent and requested seconds to /v1/foreground/try_acquire for an immediate decision or /v1/foreground/acquire to wait. Check held before using the returned leaseId. The user sees your name and task on every monitor.\n\nSend the leaseId in X-DeskLink-Lease on every user32, uia and wgc request, including reads and screenshots. Run one desktop operation at a time. GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. The clock keeps running while the user decides whether to take over. Stop if the user takes over. Release control promptly with POST /v1/foreground/release and the lease header.\n\nSet deadlines in your client. Operations have no fixed server-side time limit. Disconnecting, restarting the DeskLink server or exiting DeskLink cancels pending work, but an action sent to Windows may already have happened. Check the desktop before retrying. PowerShell and file transfers require no lease and may be disabled in Settings."
+    "description": "Control a Windows 11 desktop, run Windows PowerShell 5.1 commands and transfer files. Use a non-browser HTTP client and send `Authorization: Bearer <token>` on every request.\n\n## Desktop control\n\n1. Check `GET /v1/foreground` for the user's Windows display language and lease status. `held=true` means someone holds the lease. `owned=true` confirms your supplied lease ID matches.\n2. POST `name`, `intent` and `seconds` to `/v1/foreground/acquire` to wait for control or `/v1/foreground/try_acquire` to skip the wait. A new lease requires a free desktop and all keys and mouse buttons released. The user sees your name and intent on every monitor.\n3. Get `leaseId` from a successful acquisition (`held=true` in JSON or the `acquired` event). Send `X-DeskLink-Lease: <leaseId>` on every `user32`, `uia` and `wgc` request, including reads and screenshots. Run one GUI operation at a time.\n4. **Inspect before acting.** The user or another client may change the desktop between leases. After every grant or refresh, discard old coordinates and element IDs. Locate the target with a fresh UI Automation (UIA) tree or screenshot. Verify keyboard focus before typing.\n5. Check `X-DeskLink-Remaining-Seconds` or `remainingSeconds` in GUI results. To add time, use `POST /v1/foreground/extend`. Release promptly with `POST /v1/foreground/release` and the lease header.\n\nGUI work pauses while the user decides whether to take over. The lease clock keeps running. On takeover, stop the current GUI task and respect the user's comment. Do not automatically reacquire control.\n\n## Background work and retries\n\nPowerShell and file transfers work without a lease when enabled in Settings. Losing or releasing a lease does not stop them. Use the desktop API for GUI actions.\n\nThere is no fixed server deadline for operations. Set a client deadline if needed. If you miss the initial grant, check `GET /v1/foreground` before retrying. You cannot recover a lost lease ID. A disconnect, server restart or exit cancels pending work, but Windows may already have acted. Check the outcome before retrying.\n\nSend only declared query parameters and JSON fields. JSON request bodies are limited to 65,536 bytes."
   },
   "servers": [
     {
@@ -24,7 +24,7 @@
         "summary": "Redirect to this server's API description.",
         "responses": {
           "307": {
-            "description": "Follow the redirect with the same Bearer token.",
+            "description": "Follow Location on the same server and resend the bearer token. Some clients drop Authorization on redirects. If you get HTTP 401, request /v1/openapi.json directly with the token.",
             "headers": {
               "Location": { "required": true, "schema": { "type": "string", "const": "/v1/openapi.json" } }
             }
@@ -37,10 +37,10 @@
       "get": {
         "tags": ["openapi"],
         "operationId": "openApi",
-        "summary": "Download the API description.",
+        "summary": "Download this server's OpenAPI document directly.",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The document lists PowerShell and file transfers even when disabled in Settings.",
             "content": { "application/json": { "schema": { "type": "object" } } }
           },
           "default": { "$ref": "#/components/responses/Error" }
@@ -51,12 +51,12 @@
       "get": {
         "tags": ["foreground"],
         "operationId": "foregroundStatus",
-        "summary": "Check the PC's display language, availability and lease state.",
-        "description": "Passive check that never returns the lease ID. No lease is needed to read the language. Supply the optional lease header to check ownership.",
+        "summary": "Check the Windows display language and foreground lease status.",
+        "description": "Check ownership by sending `X-DeskLink-Lease` and reading `owned`. This snapshot never reserves or renews control. If you lost the initial grant, status cannot recover the ID. While `held=true` and you have no ID, wait for the lease to end.\n\n`preempted=true` records a user takeover. Stop the interrupted task. If the user later requests more GUI work, acquire a new lease.",
         "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Current status, even while the user is deciding whether to take over.",
             "content": {
               "application/json": {
                 "schema": {
@@ -67,11 +67,11 @@
                       "description": "Windows display language of the user running DeskLink at startup, before translation fallback. The language tag preserves regional and script subtags. An unknown language is reported as und.",
                       "examples": ["fr-FR", "zh-TW", "en-US"]
                     },
-                    "held": { "type": "boolean" },
+                    "held": { "type": "boolean", "description": "True if any client holds the lease. remainingSeconds reports that lease's time or zero when idle." },
                     "owned": { "type": "boolean", "description": "True only if the supplied lease ID matches the active lease." },
                     "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
-                    "preempted": { "type": "boolean" },
-                    "reason": { "type": ["string", "null"], "enum": ["mouse", "keyboard", null] }
+                    "preempted": { "type": "boolean", "description": "True after the user takes over until the next grant or server reset." },
+                    "reason": { "type": ["string", "null"], "enum": ["mouse", "keyboard", null], "description": "Input that triggered the takeover, or null when preempted is false." }
                   },
                   "required": ["language", "held", "owned", "remainingSeconds", "preempted", "reason"]
                 }
@@ -87,12 +87,12 @@
         "tags": ["foreground"],
         "operationId": "acquireForeground",
         "summary": "Wait for a foreground lease or refresh the current lease.",
-        "description": "Omit the lease header for a new lease. Wait for release or expiry without a server-side wait limit. Set the HTTP client timeout or cancel the request to bound the wait. A local takeover fails pending acquisitions. Lease time starts on grant. An owner can supply the lease header to update the banner and reset the duration, retaining the ID and replacing any previous stream. Stale IDs are rejected.",
+        "description": "Omit `X-DeskLink-Lease` for a new lease. Wait for the current lease to end and for the user to release any held keys or mouse buttons. This wait has no server deadline and reserves no lease. Set a client deadline if needed. The lease clock starts on grant. If the user takes over, pending acquisitions return HTTP 409 with `foreground_preempted`. Stop on takeover.\n\nTo refresh, send your active lease ID in `X-DeskLink-Lease`. The request waits for any pending user decision. Success keeps the ID, updates the banner, resets the clock to `seconds` and replaces any previous stream. A stale ID returns HTTP 409.\n\n**Inspect before acting.** The desktop can change between leases. After every grant or refresh, verify the target with a fresh UIA tree (`GET /v1/uia/tree`) or screenshot (`GET /v1/wgc/screenshot`). Include your lease header. Check keyboard focus with `GET /v1/uia/focused` before typing.",
         "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
         "requestBody": { "$ref": "#/components/requestBodies/Acquire" },
         "responses": {
           "200": {
-            "description": "Lease granted.",
+            "description": "For a JSON grant, omit Accept or send only `application/json`. The lease survives the response. Listing `text/event-stream` in Accept with any positive weight, even below JSON, opens a stream instead. Read the acquired event immediately and keep the stream open. Disconnecting the active stream releases the lease.",
             "content": {
               "application/json": { "schema": { "$ref": "#/components/schemas/LeaseGrant" } },
               "text/event-stream": { "schema": { "$ref": "#/components/schemas/LeaseStream" } }
@@ -107,13 +107,13 @@
       "post": {
         "tags": ["foreground"],
         "operationId": "tryAcquireForeground",
-        "summary": "Attempt to acquire a foreground lease immediately.",
-        "description": "Omit the lease header for a new lease. If busy, return HTTP 200 with held=false and remainingSeconds as JSON, even for an event-stream request. The owner may supply the lease header to update the banner and reset the duration with the same ID, replacing any previous stream. Stale IDs are rejected.",
+        "summary": "Acquire or refresh a foreground lease without waiting for availability.",
+        "description": "This skips the wait for availability. Network transit and granting control still take time. Set a client deadline if needed. Omit `X-DeskLink-Lease` for a new lease. To refresh, send your active lease ID. Success keeps that ID, updates the banner, resets the clock to `seconds` and replaces any previous stream. A stale ID returns HTTP 409.\n\nCheck `Content-Type` and `held`. A busy attempt returns HTTP 200 JSON with `held=false`, `remainingSeconds` and no `leaseId`, even if you requested a stream. If another client holds the lease, you get its remaining time and no code, even while a local key or mouse button is down. If local input blocks a new lease, you get `code=local_input_held` and `remainingSeconds=0`. Use `acquire` to wait for release. Refreshes skip the local input check. A busy refresh leaves the existing lease unchanged. Check `owned` with `GET /v1/foreground` and your lease header. Stop on `foreground_preempted`.\n\n**Inspect before acting.** The desktop can change between leases. After every grant or refresh, verify the target with a fresh UIA tree (`GET /v1/uia/tree`) or screenshot (`GET /v1/wgc/screenshot`). Include your lease header. Check keyboard focus with `GET /v1/uia/focused` before typing.",
         "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
         "requestBody": { "$ref": "#/components/requestBodies/Acquire" },
         "responses": {
           "200": {
-            "description": "Lease granted or desktop busy. Only a successful acquisition can open an event stream.",
+            "description": "Busy responses are always JSON. For a JSON grant, omit Accept or send only `application/json`. The lease survives the response. Listing `text/event-stream` in Accept with any positive weight, even below JSON, streams a successful grant. Read the acquired event immediately and keep the stream open. Disconnecting the active stream releases the lease.",
             "content": {
               "application/json": {
                 "schema": {
@@ -136,12 +136,12 @@
         "tags": ["foreground"],
         "operationId": "extendForeground",
         "summary": "Add time to the active lease.",
-        "description": "Adds seconds to the remaining time up to 2147483647 seconds. Preserves the intent, lease ID and event stream.",
+        "description": "Add `seconds` to the exact time left, up to 2,147,483,647 seconds total. The lease ID, name, intent and event stream stay unchanged. You can extend while the user decides whether to take over. If the response is lost, check `GET /v1/foreground` with your lease header before retrying. Each successful call adds time.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "requestBody": { "$ref": "#/components/requestBodies/Extend" },
         "responses": {
           "200": {
-            "description": "Lease extended.",
+            "description": "The new remaining time, rounded up to whole seconds.",
             "content": {
               "application/json": {
                 "schema": {
@@ -164,12 +164,12 @@
       "post": {
         "tags": ["foreground"],
         "operationId": "releaseForeground",
-        "summary": "Release the foreground lease and hide the overlay.",
-        "description": "Send the lease header and no body. Release dismisses any pending dialog, discards queued GUI actions and ends the stream with released. Retrying with the old ID while idle returns held=false and preserves any takeover state.",
+        "summary": "Release the foreground lease and hide the banner.",
+        "description": "Send `X-DeskLink-Lease` with no body as soon as you finish. Release dismisses any pending takeover dialog, cancels queued GUI actions and ends the active stream with `released`. Actions already sent to Windows may still take effect.\n\nTo reacquire, omit the old lease header. The user or another client may change the desktop between leases. Discard cached window handles, element IDs and coordinates. After reacquiring, verify the target with a fresh UIA tree or screenshot before acting. Recheck keyboard focus before typing.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Released or already idle. Retrying with the old ID while idle preserves any takeover state. If another lease is active, the old ID returns HTTP 409.",
             "content": {
               "application/json": {
                 "schema": {
@@ -193,16 +193,17 @@
         "tags": ["user32"],
         "operationId": "listWindows",
         "summary": "List visible top-level windows.",
+        "description": "Includes minimized windows and excludes DeskLink's own windows. Match the title and `pid`, then use `window` for window actions, UI Automation or capture. The foreground window has `focused=true` if listed.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Current windows and their desktop bounds.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["remainingSeconds"],
+                  "required": ["windows", "remainingSeconds"],
                   "properties": {
                     "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
                     "windows": { "type": "array", "items": { "$ref": "#/components/schemas/Window" } }
@@ -220,7 +221,8 @@
       "post": {
         "tags": ["user32"],
         "operationId": "actOnWindow",
-        "summary": "Control a top-level window. Move requires x, y, width and height.",
+        "summary": "Focus, restore, maximize, minimize or move a window.",
+        "description": "The `focus` action tries to restore a minimized window first. To move and resize without activating, use `move` with x, y, width and height in desktop pixels. Changes can be asynchronous. Recheck GET /v1/user32/windows before sending input.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "requestBody": {
           "required": true,
@@ -229,7 +231,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "window": { "type": "integer", "format": "int64" },
+                  "window": { "$ref": "#/components/schemas/WindowId" },
                   "action": { "type": "string", "enum": ["focus", "restore", "maximize", "minimize", "move"] },
                   "x": { "type": "integer", "minimum": -65536, "maximum": 65536 },
                   "y": { "type": "integer", "minimum": -65536, "maximum": 65536 },
@@ -237,6 +239,8 @@
                   "height": { "type": "integer", "minimum": 1, "maximum": 32768 }
                 },
                 "required": ["window", "action"],
+                "if": { "properties": { "action": { "const": "move" } } },
+                "then": { "required": ["x", "y", "width", "height"] },
                 "additionalProperties": false
               }
             }
@@ -244,10 +248,11 @@
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Windows accepted the window action.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
           },
+          "404": { "$ref": "#/components/responses/GuiError", "description": "Window unavailable. Refresh GET /v1/user32/windows." },
           "409": { "$ref": "#/components/responses/GuiConflict" },
           "default": { "$ref": "#/components/responses/GuiError" }
         }
@@ -258,22 +263,23 @@
         "tags": ["user32"],
         "operationId": "listDisplays",
         "summary": "Get display rectangles and pointer position in physical desktop pixels.",
+        "description": "For a full-resolution display capture, add the display's x and y to each image point before using mouse input or GET /v1/uia/point. Origins can be negative. Use `primary` to identify the default capture target.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Current displays and cursor position. The cursor is null if unavailable.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["remainingSeconds"],
+                  "required": ["displays", "cursor", "remainingSeconds"],
                   "properties": {
                     "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
                     "displays": { "type": "array", "items": { "$ref": "#/components/schemas/Display" } },
                     "cursor": {
                       "anyOf": [
-                        { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" } } },
+                        { "type": "object", "required": ["x", "y"], "properties": { "x": { "type": "integer" }, "y": { "type": "integer" } } },
                         { "type": "null" }
                       ]
                     }
@@ -292,6 +298,7 @@
         "tags": ["user32"],
         "operationId": "typeText",
         "summary": "Type Unicode text into the currently focused control via SendInput.",
+        "description": "Check GET /v1/uia/focused first. Send up to 4,096 UTF-16 code units per call. Use /v1/user32/input/keys for shortcuts and special keys.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "requestBody": {
           "required": true,
@@ -308,7 +315,7 @@
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Windows accepted the text input events.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
           },
@@ -322,6 +329,7 @@
         "tags": ["user32"],
         "operationId": "pressKeys",
         "summary": "Press and release one key or a simultaneous chord via SendInput.",
+        "description": "Keys go down in array order and up in reverse order. Put modifiers first. Use separate requests for successive keystrokes. Names are case-insensitive and aliases count as duplicates.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "requestBody": {
           "required": true,
@@ -332,7 +340,10 @@
                 "properties": {
                   "keys": {
                     "type": "array",
-                    "items": { "type": "string" },
+                    "items": {
+                      "type": "string", "minLength": 1,
+                      "description": "A–Z, 0–9, F1–F24, Ctrl (Control), Shift, Alt, Win, Enter, Tab, Backspace, Esc (Escape), Space, PageUp, PageDown, End, Home, Left, Up, Right, Down, Insert, Delete, Plus, Minus, Comma or Period."
+                    },
                     "minItems": 1,
                     "maxItems": 8,
                     "uniqueItems": true
@@ -340,13 +351,14 @@
                 },
                 "required": ["keys"],
                 "additionalProperties": false
-              }
+              },
+              "example": { "keys": ["Ctrl", "C"] }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Windows accepted the key events.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
           },
@@ -360,6 +372,7 @@
         "tags": ["user32"],
         "operationId": "mouse",
         "summary": "Inject mouse input via SendInput in physical desktop pixels.",
+        "description": "Each action moves the pointer to (x, y) first. For `drag`, also supply (toX, toY). All points must lie on displays from GET /v1/user32/displays. For `scroll`, supply a vertical wheel `delta`. Use 120 for one notch up or -120 for one notch down.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "requestBody": {
           "required": true,
@@ -369,15 +382,19 @@
                 "type": "object",
                 "properties": {
                   "action": { "type": "string", "enum": ["move", "click", "doubleClick", "drag", "scroll"] },
-                  "x": { "type": "integer" },
-                  "y": { "type": "integer" },
-                  "button": { "type": "string", "enum": ["left", "middle", "right"] },
-                  "toX": { "type": "integer" },
-                  "toY": { "type": "integer" },
+                  "x": { "type": "integer", "format": "int32" },
+                  "y": { "type": "integer", "format": "int32" },
+                  "button": { "type": "string", "enum": ["left", "middle", "right"], "default": "left" },
+                  "toX": { "type": "integer", "format": "int32" },
+                  "toY": { "type": "integer", "format": "int32" },
                   "durationMs": { "type": "integer", "minimum": 16, "maximum": 3000, "default": 320 },
                   "delta": { "type": "integer", "minimum": -12000, "maximum": 12000, "not": { "const": 0 } }
                 },
                 "required": ["action", "x", "y"],
+                "allOf": [
+                  { "if": { "properties": { "action": { "const": "drag" } } }, "then": { "required": ["toX", "toY"] } },
+                  { "if": { "properties": { "action": { "const": "scroll" } } }, "then": { "required": ["delta"] } }
+                ],
                 "additionalProperties": false
               }
             }
@@ -385,7 +402,7 @@
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Windows accepted the pointer events.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
           },
@@ -398,33 +415,35 @@
       "get": {
         "tags": ["uia"],
         "operationId": "tree",
-        "summary": "Inspect UI Automation tree of a window or element (defaults to foreground window).",
+        "summary": "Inspect the UI Automation tree of a window or control.",
+        "description": "Supply either `window` or `element`. Omit both for the foreground window. DeskLink visits controls depth first. The root is at depth 0 and counts toward `limit`. To explore a branch, repeat with its element ID as the root.",
         "parameters": [
           { "$ref": "#/components/parameters/Lease" },
-          { "in": "query", "name": "window", "required": false, "schema": { "type": "integer", "format": "int64" } },
-          { "in": "query", "name": "element", "required": false, "schema": { "type": "string" } },
+          { "in": "query", "name": "window", "required": false, "schema": { "$ref": "#/components/schemas/WindowId" } },
+          { "in": "query", "name": "element", "required": false, "schema": { "$ref": "#/components/schemas/ElementId" } },
           { "in": "query", "name": "depth", "required": false, "schema": { "type": "integer", "minimum": 0, "maximum": 15, "default": 5 } },
           { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 250 } }
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "A snapshot of the requested subtree.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["remainingSeconds"],
+                  "required": ["root", "count", "limitReached", "remainingSeconds"],
                   "properties": {
                     "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
                     "root": { "$ref": "#/components/schemas/Element" },
-                    "count": { "type": "integer" },
-                    "limitReached": { "type": "boolean" }
+                    "count": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "limitReached": { "type": "boolean", "description": "True when the node limit omitted a child. Stopping at depth alone leaves this false." }
                   }
                 }
               }
             }
           },
+          "404": { "$ref": "#/components/responses/GuiError", "description": "Window or element unavailable. Check the current windows and request a fresh tree." },
           "409": { "$ref": "#/components/responses/GuiConflict" },
           "default": { "$ref": "#/components/responses/GuiError" }
         }
@@ -435,17 +454,19 @@
         "tags": ["uia"],
         "operationId": "elementAtPoint",
         "summary": "Inspect the UI Automation element at a physical desktop point.",
+        "description": "Use desktop coordinates from GET /v1/user32/displays to check the target before clicking. Pass the returned element ID to /v1/uia/action or /v1/uia/tree.",
         "parameters": [
           { "$ref": "#/components/parameters/Lease" },
-          { "in": "query", "name": "x", "required": true, "schema": { "type": "integer" } },
-          { "in": "query", "name": "y", "required": true, "schema": { "type": "integer" } }
+          { "in": "query", "name": "x", "required": true, "schema": { "type": "integer", "format": "int32" } },
+          { "in": "query", "name": "y", "required": true, "schema": { "type": "integer", "format": "int32" } }
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The element at the requested point.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ElementResult" } } }
           },
+          "404": { "$ref": "#/components/responses/GuiError", "description": "No element available at the requested point." },
           "409": { "$ref": "#/components/responses/GuiConflict" },
           "default": { "$ref": "#/components/responses/GuiError" }
         }
@@ -456,13 +477,15 @@
         "tags": ["uia"],
         "operationId": "focusedElement",
         "summary": "Inspect the UI Automation element with keyboard focus.",
+        "description": "Check the control and `pid` before typing. DeskLink's own controls are private and return HTTP 403.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The element with keyboard focus.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ElementResult" } } }
           },
+          "404": { "$ref": "#/components/responses/GuiError", "description": "No focused element available." },
           "409": { "$ref": "#/components/responses/GuiConflict" },
           "default": { "$ref": "#/components/responses/GuiError" }
         }
@@ -472,7 +495,8 @@
       "post": {
         "tags": ["uia"],
         "operationId": "actOnElement",
-        "summary": "Execute a UI Automation pattern action on an element.",
+        "summary": "Read or act on a UI Automation element.",
+        "description": "Choose from the element's `actions`. For `setValue`, supply the replacement `value` as a string. An empty string clears the value. For `scroll`, set an absolute percentage on at least one axis. Omitted axes stay unchanged. A disabled control, unsupported action or read-only value can return HTTP 409.",
         "parameters": [{ "$ref": "#/components/parameters/Lease" }],
         "requestBody": {
           "required": true,
@@ -481,16 +505,20 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "element": { "type": "string" },
-                  "action": {
-                    "type": "string",
-                    "enum": ["focus", "invoke", "read", "setValue", "select", "toggle", "expand", "collapse", "scroll", "scrollIntoView"]
-                  },
-                  "value": { "type": "string", "maxLength": 8192 },
+                  "element": { "$ref": "#/components/schemas/ElementId" },
+                  "action": { "$ref": "#/components/schemas/ElementAction" },
+                  "value": { "type": "string", "maxLength": 8192, "description": "Up to 8,192 UTF-16 code units." },
                   "horizontal": { "type": "number", "minimum": 0, "maximum": 100 },
                   "vertical": { "type": "number", "minimum": 0, "maximum": 100 }
                 },
                 "required": ["element", "action"],
+                "allOf": [
+                  { "if": { "properties": { "action": { "const": "setValue" } } }, "then": { "required": ["value"] } },
+                  {
+                    "if": { "properties": { "action": { "const": "scroll" } } },
+                    "then": { "anyOf": [{ "required": ["horizontal"] }, { "required": ["vertical"] }] }
+                  }
+                ],
                 "additionalProperties": false
               }
             }
@@ -498,7 +526,7 @@
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The `read` action returns the document text or control value, capped at 16,384 UTF-16 code units with `truncated=true` if clipped. Other actions return `ok=true`.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": {
               "application/json": {
@@ -508,7 +536,7 @@
                     {
                       "type": "object",
                       "properties": {
-                        "text": { "type": "string" },
+                        "text": { "type": "string", "maxLength": 16384 },
                         "truncated": { "type": "boolean" },
                         "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
                       },
@@ -519,6 +547,8 @@
               }
             }
           },
+          "403": { "$ref": "#/components/responses/GuiError", "description": "Password read, browser request or Windows access denied." },
+          "404": { "$ref": "#/components/responses/GuiError", "description": "Unknown, expired or unavailable element. Refresh the UI tree." },
           "409": { "$ref": "#/components/responses/GuiConflict" },
           "default": { "$ref": "#/components/responses/GuiError" }
         }
@@ -528,21 +558,22 @@
       "get": {
         "tags": ["wgc"],
         "operationId": "capture",
-        "summary": "Capture a display, window, or the foreground window as PNG via Windows Graphics Capture.",
-        "description": "Wait for the first frame while the request and lease are active. Return HTTP 409 if the capture target closes before the first frame arrives.",
+        "summary": "Capture one display or window as a PNG.",
+        "description": "Choose at most one of `display`, `window` or `foreground=true`. The default is the primary display. Use a display capture for desktop input coordinates. Windows Graphics Capture waits for the first frame while the request and lease are active. Targets over 50 million pixels or those that close or resize during capture can return HTTP 409.",
         "parameters": [
           { "$ref": "#/components/parameters/Lease" },
-          { "in": "query", "name": "display", "required": false, "schema": { "type": "integer", "minimum": 0 } },
-          { "in": "query", "name": "window", "required": false, "schema": { "type": "integer", "format": "int64" } },
+          { "in": "query", "name": "display", "required": false, "description": "Display index from GET /v1/user32/displays.", "schema": { "type": "integer", "format": "int32", "minimum": 0 } },
+          { "in": "query", "name": "window", "required": false, "schema": { "$ref": "#/components/schemas/WindowId" } },
           { "in": "query", "name": "foreground", "required": false, "schema": { "type": "boolean", "default": false } },
           { "in": "query", "name": "cursor", "required": false, "schema": { "type": "boolean", "default": true } }
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Raw PNG bytes. Read the remaining lease time from the response header.",
             "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
             "content": { "image/png": {} }
           },
+          "404": { "$ref": "#/components/responses/GuiError", "description": "Display or window unavailable. Refresh the target list." },
           "409": { "$ref": "#/components/responses/GuiConflict" },
           "default": { "$ref": "#/components/responses/GuiError" }
         }
@@ -552,10 +583,13 @@
       "post": {
         "tags": ["powershell"],
         "operationId": "runPowerShell",
-        "summary": "Execute an arbitrary Windows PowerShell 5.1 (powershell.exe) command as the signed-in user. No foreground lease required.",
+        "summary": "Run Windows PowerShell 5.1 as the signed-in user without a foreground lease.",
+        "description": "Each call starts a fresh noninteractive powershell.exe with no profile and closed stdin. DeskLink waits for the process to exit and both output streams to close. On disconnect or server shutdown it tries to stop the running process tree.",
         "requestBody": { "$ref": "#/components/requestBodies/ShellCommand" },
         "responses": {
           "200": { "$ref": "#/components/responses/ShellOutput" },
+          "403": { "$ref": "#/components/responses/Error", "description": "PowerShell is disabled in Settings or DeskLink rejected a browser request." },
+          "409": { "$ref": "#/components/responses/Error", "description": "DeskLink could not start Windows PowerShell." },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -564,44 +598,44 @@
       "get": {
         "tags": ["fs"],
         "operationId": "readFile",
-        "summary": "Stream raw bytes of a local file as the signed-in user (no size limit). No foreground lease required.",
-        "description": "URL-encode the absolute Windows drive path, for example /v1/fs?path=C%3A%5Cwork%5Ctest.txt. UNC and device paths are rejected.",
-        "parameters": [
-          { "in": "query", "name": "path", "required": true, "schema": { "type": "string", "maxLength": 1024 } }
-        ],
+        "summary": "Download a file as the signed-in user without a foreground lease.",
+        "parameters": [{ "$ref": "#/components/parameters/FilePath" }],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Raw file bytes streamed without a DeskLink size limit. Other processes can modify the file during the transfer.",
             "content": { "application/octet-stream": {} }
           },
+          "403": { "$ref": "#/components/responses/FileAccessDenied" },
+          "404": { "$ref": "#/components/responses/Error", "description": "File not found." },
+          "409": { "$ref": "#/components/responses/Error", "description": "DeskLink could not open the file for reading." },
           "default": { "$ref": "#/components/responses/Error" }
         }
       },
       "put": {
         "tags": ["fs"],
         "operationId": "writeFile",
-        "summary": "Stream raw bytes to a local file as the signed-in user (no size limit). No foreground lease required.",
-        "description": "URL-encode the absolute Windows drive path. UNC and device paths are rejected. PUT creates missing folders and overwrites the destination, even with an empty body.",
-        "parameters": [
-          { "in": "query", "name": "path", "required": true, "schema": { "type": "string", "maxLength": 1024 } }
-        ],
+        "summary": "Create or overwrite a file as the signed-in user without a foreground lease.",
+        "description": "Send raw bytes as the entire body. An empty body writes a zero-byte file even if the destination exists. DeskLink creates missing directories, streams to a temporary file without a size limit, then replaces the destination after the upload completes.",
+        "parameters": [{ "$ref": "#/components/parameters/FilePath" }],
         "requestBody": {
           "required": true,
           "content": { "application/octet-stream": {} }
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "The normalized absolute destination path and number of bytes written.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "path": { "type": "string" }, "size": { "type": "integer" } },
+                  "properties": { "path": { "type": "string" }, "size": { "type": "integer", "format": "int64", "minimum": 0 } },
                   "required": ["path", "size"]
                 }
               }
             }
           },
+          "403": { "$ref": "#/components/responses/FileAccessDenied" },
+          "409": { "$ref": "#/components/responses/Error", "description": "DeskLink could not write the file." },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }
@@ -609,20 +643,31 @@
   },
   "components": {
     "securitySchemes": {
-      "Bearer": { "type": "http", "scheme": "bearer" }
+      "Bearer": {
+        "type": "http", "scheme": "bearer",
+        "description": "Keep the token private. DeskLink uses plain HTTP. Connect only over loopback, a trusted private network or a VPN. Requests with Origin or Sec-Fetch-Site headers are rejected."
+      }
     },
     "parameters": {
+      "FilePath": {
+        "in": "query",
+        "name": "path",
+        "required": true,
+        "description": "Absolute Windows drive path up to 1024 UTF-16 code units. UNC and device paths are rejected. URL-encode the value once, as in /v1/fs?path=C%3A%5Cwork%5Ctest.txt.",
+        "schema": { "type": "string", "maxLength": 1024, "pattern": "^[A-Za-z]:[\\\\/]" },
+        "example": "C:\\work\\test.txt"
+      },
       "Lease": {
         "in": "header",
         "name": "X-DeskLink-Lease",
-        "description": "Opaque ID returned when acquiring the foreground lease.",
+        "description": "Send one lease header per request. Copy leaseId exactly from the JSON grant or acquired event.",
         "required": true,
         "schema": { "$ref": "#/components/schemas/LeaseId" }
       },
       "OptionalLease": {
         "in": "header",
         "name": "X-DeskLink-Lease",
-        "description": "Supply the current lease ID to check ownership or refresh the lease. Omit for a new acquisition.",
+        "description": "On GET, include your leaseId to check ownership. On POST, include it to refresh your active lease or omit the header for a new lease.",
         "required": false,
         "schema": { "$ref": "#/components/schemas/LeaseId" }
       }
@@ -636,6 +681,7 @@
     },
     "requestBodies": {
       "Acquire": {
+        "description": "Supply all three fields on every acquisition and refresh. Use one nonblank line each for name and intent, without control characters or bidirectional formatting controls. Each field can contain up to 120 Unicode code points before trimming.",
         "required": true,
         "content": {
           "application/json": {
@@ -646,11 +692,11 @@
               "properties": {
                 "name": {
                   "type": "string", "minLength": 1, "maxLength": 120,
-                  "description": "Agent display name for the banner on every monitor. Supply one nonblank line on each acquisition or refresh. The name is client-supplied and does not identify the lease owner."
+                  "description": "Agent name shown on every monitor. Only the lease ID determines ownership."
                 },
                 "intent": {
                   "type": "string", "minLength": 1, "maxLength": 120,
-                  "description": "One nonblank line describing the task. Shown with the remaining seconds on every monitor."
+                  "description": "Describe the task for the user at the PC. The banner shows this text with the remaining time."
                 },
                 "seconds": { "$ref": "#/components/schemas/Seconds" }
               }
@@ -660,6 +706,7 @@
         }
       },
       "Extend": {
+        "description": "Supply only the number of seconds to add to the current lease.",
         "required": true,
         "content": {
           "application/json": {
@@ -680,47 +727,58 @@
             "schema": {
               "type": "object",
               "properties": {
-                "command": { "type": "string", "minLength": 1, "maxLength": 8192 },
-                "workingDirectory": { "type": ["string", "null"], "maxLength": 1024 }
+                "command": {
+                  "type": "string", "minLength": 1, "maxLength": 8192, "pattern": "\\S",
+                  "description": "PowerShell source text up to 8192 UTF-16 code units. DeskLink handles encoding."
+                },
+                "workingDirectory": {
+                  "type": ["string", "null"], "minLength": 1, "maxLength": 1024, "pattern": "\\S",
+                  "description": "Existing directory up to 1024 UTF-16 code units. Omit or pass null to start in the user's profile directory, falling back to DeskLink's current directory."
+                }
               },
               "additionalProperties": false,
               "required": ["command"]
-            }
+            },
+            "example": { "command": "Get-ChildItem -Name", "workingDirectory": "C:\\Users" }
           }
         }
       }
     },
     "responses": {
       "ForegroundConflict": {
-        "description": "Foreground control unavailable, missing, invalid, expired or preempted. Check code when present. A takeover stops pending acquisitions and GUI calls.",
+        "description": "DeskLink could not grant control or the required lease is missing, invalid or ended. Check `code` when present. Stop on `foreground_preempted` because the user took over.",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
       },
       "GuiConflict": {
-        "description": "GUI operation blocked. Check code when present. Remaining time is zero for a missing or invalid lease.",
+        "description": "Windows may already have processed some or all of the action. Stop if `code` is `foreground_preempted`. Otherwise verify the outcome before retrying. A missing or invalid lease reports zero seconds remaining.",
         "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GuiError" } } }
       },
       "GuiError": {
-        "description": "GUI errors report time left on the supplied lease. Requests rejected before lease validation report zero.",
+        "description": "The header and JSON body report the time left on the supplied lease, or zero if the server could not identify an active lease for the request.",
         "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GuiError" } } }
       },
       "Error": {
-        "description": "Request failed",
+        "description": "See error for details. Common failures include 400 for invalid input, 401 for a missing or invalid bearer token, 403 for browser requests and 415 for the wrong JSON content type.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "FileAccessDenied": {
+        "description": "File transfers are disabled in Settings, DeskLink rejected a browser request or Windows denied access to the path.",
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
       },
       "ShellOutput": {
-        "description": "PowerShell exited and output capture finished. Disconnecting, restarting the DeskLink server or exiting DeskLink cancels the wait and requests termination of a running PowerShell process tree.",
+        "description": "A failed command can return HTTP 200. Check exitCode, stderr and truncated. DeskLink captures the first 16,384 UTF-16 code units of each stream, then trims trailing whitespace.",
         "content": {
           "application/json": {
             "schema": {
               "type": "object",
               "properties": {
                 "shell": { "type": "string", "enum": ["powershell"] },
-                "exitCode": { "type": "integer" },
-                "stdout": { "type": "string" },
-                "stderr": { "type": "string" },
-                "truncated": { "type": "boolean" }
+                "exitCode": { "type": "integer", "format": "int32" },
+                "stdout": { "type": "string", "maxLength": 16384 },
+                "stderr": { "type": "string", "maxLength": 16384 },
+                "truncated": { "type": "boolean", "description": "True if either stream exceeded its limit or a read failed." }
               },
               "additionalProperties": false,
               "required": ["shell", "exitCode", "stdout", "stderr", "truncated"]
@@ -733,7 +791,7 @@
       "LeaseId": {
         "type": "string",
         "pattern": "^[0-9A-F]{64}$",
-        "description": "Keep this ID private and pass it unchanged in X-DeskLink-Lease."
+        "description": "Keep this ID private. Send it unchanged in X-DeskLink-Lease, including on GUI reads and screenshots. A new lease gets a new ID."
       },
       "Seconds": {
         "type": "integer", "format": "int32", "minimum": 1, "maximum": 2147483647
@@ -744,6 +802,7 @@
       },
       "LeaseGrant": {
         "type": "object",
+        "description": "A successful acquisition or refresh. Both grantedSeconds and remainingSeconds equal the requested duration at grant time. The clock is already running when you receive this response.",
         "properties": {
           "held": { "type": "boolean", "const": true },
           "leaseId": { "$ref": "#/components/schemas/LeaseId" },
@@ -754,20 +813,29 @@
       },
       "Busy": {
         "type": "object",
-        "description": "Control is unavailable immediately. This can include an owner refresh while a local decision is pending.",
+        "description": "This attempt made no change. A refresh can return held=false during a user decision or banner update even if you still own the lease.",
         "additionalProperties": false,
         "properties": {
           "held": { "type": "boolean", "const": false },
+          "code": { "type": "string", "const": "local_input_held", "description": "A local key or mouse button blocked a new lease. Zero remaining seconds gives no estimate of when the user will release it." },
           "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
         },
+        "if": { "required": ["code"] },
+        "then": { "properties": { "remainingSeconds": { "const": 0 } } },
+        "examples": [
+          { "held": false, "remainingSeconds": 42 },
+          { "held": false, "remainingSeconds": 0, "code": "local_input_held" }
+        ],
         "required": ["held", "remainingSeconds"]
       },
       "LeaseStream": {
         "type": "string",
-        "description": "Send Accept: text/event-stream. The acquired event carries the same JSON as LeaseGrant. Its SSE id is <server-instance>:<generation> for ordering holds within a server instance. Refresh preserves the generation. The ID grants no access or replay. One terminal event follows (released, replaced, expired or preempted). Preempted includes reason (mouse or keyboard) and an optional user comment. Continue and extend preserve the stream. Disconnecting the active stream releases control. Closing a replaced stream has no effect on its successor."
+        "description": "Set Accept to text/event-stream and read the acquired event immediately. Its JSON data contains the LeaseGrant. Use leaseId for GUI requests on a separate connection. The SSE id has the form `<server-instance>:<generation>` and orders leases within one server instance. It stays the same on refresh and grants no access or replay. Do not reconnect automatically. A new POST can acquire control again.\n\nKeep the stream open until released, replaced, expired or preempted. Terminal events carry JSON with reason and comment. Both are null except on preempted, when reason is mouse or keyboard and comment may contain the user's message. Stop on takeover.\n\nA successful refresh, including a JSON refresh, ends the previous stream with replaced. The stream stays open when you extend the lease or the user chooses to continue. Disconnecting the active stream releases control. Closing a replaced stream has no effect."
       },
       "Bounds": {
         "type": "object",
+        "description": "Top-left corner and size in physical desktop pixels. An origin can be negative.",
+        "required": ["x", "y", "width", "height"],
         "properties": {
           "x": { "type": "number" },
           "y": { "type": "number" },
@@ -794,13 +862,15 @@
       },
       "Accepted": {
         "type": "object",
+        "description": "The action was accepted. Verify its effect before proceeding or repeating it.",
         "properties": {
-          "ok": { "type": "boolean" },
+          "ok": { "type": "boolean", "const": true },
           "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
         },
         "required": ["ok", "remainingSeconds"]
       },
       "ElementResult": {
+        "description": "A single element with an empty children array. Request its subtree with GET /v1/uia/tree.",
         "allOf": [
           { "$ref": "#/components/schemas/Element" },
           {
@@ -810,12 +880,17 @@
           }
         ]
       },
+      "WindowId": {
+        "type": "integer", "format": "int64", "not": { "const": 0 },
+        "description": "Window handle from GET /v1/user32/windows. Refresh the list if the window becomes unavailable."
+      },
       "Window": {
         "type": "object",
+        "required": ["window", "pid", "title", "focused", "minimized", "maximized", "bounds"],
         "properties": {
-          "window": { "type": "integer", "format": "int64" },
+          "window": { "$ref": "#/components/schemas/WindowId" },
           "pid": { "type": "integer" },
-          "title": { "type": "string" },
+          "title": { "type": "string", "maxLength": 1023 },
           "focused": { "type": "boolean" },
           "minimized": { "type": "boolean" },
           "maximized": { "type": "boolean" },
@@ -824,8 +899,9 @@
       },
       "Display": {
         "type": "object",
+        "required": ["display", "name", "primary", "x", "y", "width", "height"],
         "properties": {
-          "display": { "type": "integer" },
+          "display": { "type": "integer", "format": "int32", "minimum": 0 },
           "name": { "type": "string" },
           "primary": { "type": "boolean" },
           "x": { "type": "integer" },
@@ -834,28 +910,38 @@
           "height": { "type": "integer" }
         }
       },
+      "ElementId": {
+        "type": "string", "minLength": 1,
+        "description": "Copy `element` from a tree, point or focus lookup. Each lookup issues fresh IDs. DeskLink keeps the newest 4,096 for up to five minutes. Controls can disappear sooner."
+      },
+      "ElementAction": {
+        "type": "string",
+        "enum": ["focus", "invoke", "read", "setValue", "select", "toggle", "expand", "collapse", "scroll", "scrollIntoView"]
+      },
       "Element": {
         "type": "object",
+        "required": [
+          "element", "pid", "type", "name", "automationId", "enabled", "focused", "offscreen", "password",
+          "toggle", "selected", "expansion", "bounds", "actions", "children"
+        ],
         "properties": {
-          "element": { "type": "string" },
+          "element": { "$ref": "#/components/schemas/ElementId" },
           "pid": { "type": "integer" },
           "type": { "type": "string" },
-          "name": { "type": "string" },
-          "automationId": { "type": "string" },
+          "name": { "type": "string", "maxLength": 512, "description": "Empty for password fields." },
+          "automationId": { "type": "string", "maxLength": 512 },
           "enabled": { "type": "boolean" },
           "focused": { "type": "boolean" },
           "offscreen": { "type": "boolean" },
           "password": { "type": "boolean" },
-          "toggle": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
-          "selected": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] },
-          "expansion": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "toggle": { "type": ["string", "null"] },
+          "selected": { "type": ["boolean", "null"] },
+          "expansion": { "type": ["string", "null"] },
           "bounds": { "anyOf": [{ "$ref": "#/components/schemas/Bounds" }, { "type": "null" }] },
           "actions": {
             "type": "array",
-            "items": {
-              "type": "string",
-              "enum": ["focus", "invoke", "read", "setValue", "select", "toggle", "expand", "collapse", "scroll", "scrollIntoView"]
-            }
+            "uniqueItems": true,
+            "items": { "$ref": "#/components/schemas/ElementAction" }
           },
           "children": { "type": "array", "items": { "$ref": "#/components/schemas/Element" } }
         }

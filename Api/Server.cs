@@ -151,10 +151,14 @@ public sealed class Server : IAsyncDisposable
             media.MediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase) &&
             media.Quality is null or > 0) == true;
         var watch = streaming ? new ForegroundGate.Watch() : null;
-        var (id, remainingSeconds) = await foreground.AcquireAsync(task, body.Seconds, watch, cancel, leaseId, tryOnly, start);
+        var (id, remainingSeconds, inputHeld) =
+            await foreground.AcquireAsync(task, body.Seconds, watch, cancel, leaseId, tryOnly, start);
         if (id == null)
         {
-            await response.WriteAsJsonAsync(new { held = false, remainingSeconds }, Json, cancel);
+            object busy = inputHeld
+                ? new { held = false, remainingSeconds, code = "local_input_held" }
+                : new { held = false, remainingSeconds };
+            await response.WriteAsJsonAsync(busy, Json, cancel);
             return;
         }
         var grant = new Grant(id, remainingSeconds);

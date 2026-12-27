@@ -5,6 +5,7 @@ sealed class ManualTimeProvider : TimeProvider
     private readonly Lock sync = new();
     private readonly HashSet<ManualTimer> timers = [];
     private long now;
+    public TaskCompletionSource? TimerCreated;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => Interlocked.Read(ref now);
@@ -13,6 +14,7 @@ sealed class ManualTimeProvider : TimeProvider
     {
         var timer = new ManualTimer(this, callback, state);
         timer.Change(dueTime, period);
+        TimerCreated?.TrySetResult();
         return timer;
     }
 

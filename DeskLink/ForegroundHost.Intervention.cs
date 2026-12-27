@@ -17,7 +17,7 @@ internal sealed partial class ForegroundHost
         uint first, uint last, nint module, WinEventProc callback, uint process, uint thread, uint flags);
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
 
-    private bool InterceptInput(string input, out InterventionDialog? active)
+    private bool InterceptInput(string input, bool pressed, out InterventionDialog? active)
     {
         // Only route events to a live dialog. A released hold can still
         // have a visible form while teardown is queued on the guard.
@@ -31,7 +31,7 @@ internal sealed partial class ForegroundHost
             active.OnLocalInput();
             return false;
         }
-        var decision = gate?.Intervene(generation, input);
+        var decision = gate?.Intervene(generation, input, pressed);
         if (decision == null) return false;
         intervention = decision;
         try { Guard.BeginInvoke(() => _ = ShowDecisionAsync(decision)); }

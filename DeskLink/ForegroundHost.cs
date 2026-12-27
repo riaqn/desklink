@@ -100,7 +100,14 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
     private Control Guard => !disposed && marshal is { IsHandleCreated: true } target
         ? target : throw ApiError.Conflict("The foreground guard is unavailable.");
 
-    public void OnAcquired(long gen, ForegroundTask task) =>
+    public bool IsInputHeld()
+    {
+        for (int key = 1; key <= 0xFE; key++)
+            if (GetAsyncKeyState(key) < 0) return true;
+        return false;
+    }
+
+    public bool TryAcquire(long gen, ForegroundTask task) =>
         Guard.Invoke(() => ActivateOnUiThread(gen, task));
 
     public void OnTaskChanged(long gen, ForegroundTask task)
@@ -121,14 +128,11 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
         catch (InvalidOperationException) { }
     }
 
-    private void ActivateOnUiThread(long gen, ForegroundTask task)
+    private bool ActivateOnUiThread(long gen, ForegroundTask task)
     {
-        if (gen <= generation) return;
+        if (gen <= generation) throw ApiError.Conflict("The foreground session ended.");
         generation = gen;
         TeardownOnUiThread();
-        currentTask = task;
-        Input.StartHold();
-        escape = new();
         // Show the banner only after all hooks are listening.
         var seconds = gate!.BannerSeconds(gen);
         foreach (var screen in Screen.AllScreens)
@@ -143,14 +147,16 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             TeardownOnUiThread();
             throw ApiError.Conflict("Windows could not install foreground input hooks.");
         }
-        // Check once on acquisition. Windows must receive the release of
-        // any key or mouse button it saw pressed before these hooks existed.
-        for (int key = 1; key <= 0xFE; key++)
+        // A press can arrive between the gate's probe and hook installation.
+        // The gate also tracks presses that arrive after this second scan.
+        if (IsInputHeld())
         {
-            if (GetAsyncKeyState(key) >= 0) continue;
             TeardownOnUiThread();
-            throw ApiError.Conflict("A local key or mouse button is still held.");
+            return false;
         }
+        currentTask = task;
+        Input.StartHold();
+        escape = new();
         for (int i = 0; i < overlays.Count; i++) overlays[i].Show();
         // Only the gate owns the deadline. Sample it for all displays together,
         // including after the client extends or refreshes its current lease.
@@ -162,6 +168,7 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             foreach (var overlay in overlays) overlay.SetRemaining(remaining);
         };
         countdown.Start();
+        return true;
     }
 
     private void TeardownIfCurrent(long gen)
@@ -198,8 +205,12 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             {
                 if ((uint)wParam != 0x0200) Input.Observed();
             }
-            else if (InterceptInput("mouse", out var active)) return 1;
-            else active?.Presses.ObserveMouse((uint)wParam, info.MouseData);
+            else
+            {
+                bool pressed = (uint)wParam is 0x0201 or 0x0204 or 0x0207 or 0x020B; // left, right, middle or X
+                if (InterceptInput("mouse", pressed, out var active)) return 1;
+                active?.Presses.ObserveMouse((uint)wParam, info.MouseData);
+            }
         }
         return CallNextHookEx(mouseHook, code, wParam, lParam);
     }
@@ -213,8 +224,8 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             if (own) Input.Observed();
             else
             {
-                bool blocked = InterceptInput("keyboard", out var active);
                 bool up = (info.Flags & LlkhfUp) != 0;
+                bool blocked = InterceptInput("keyboard", !up, out var active);
                 if (info.VkCode == (uint)Keys.Escape)
                 {
                     // Observe even blocked presses during setup and cooldown.
