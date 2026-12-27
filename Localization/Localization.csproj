@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>DeskLink.Localization</AssemblyName>
+    <RootNamespace>DeskLink</RootNamespace>
+    <NeutralLanguage>en</NeutralLanguage>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Update="Strings.resx"
+                      StronglyTypedLanguage="C#"
+                      StronglyTypedNamespace="DeskLink"
+                      StronglyTypedClassName="Strings"
+                      PublicClass="true" />
+  </ItemGroup>
+</Project>

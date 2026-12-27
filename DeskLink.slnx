@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="Api/Api.csproj" />
   <Project Path="DeskLink/DeskLink.csproj" />
+  <Project Path="Localization/Localization.csproj" />
   <Project Path="Tests/Tests.csproj" />
 </Solution>

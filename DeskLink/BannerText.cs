@@ -5,16 +5,18 @@ internal static class BannerText
     internal static string Format(string intent, int seconds, bool restoring = false)
     {
         // The one-second cooldown is independent of the remaining lease.
-        if (restoring) return "1 秒后继续操作";
+        if (restoring) return Strings.ResumeBanner;
 
-        // The banner already says 正在. Keep the original intent in the dialog.
-        if (intent.Length > 2 && intent.StartsWith("正在", StringComparison.Ordinal))
-            intent = intent[2..].TrimStart();
+        // The dialog always shows the original intent.
+        var prefix = Strings.RedundantTaskPrefix;
+        if (prefix.Length > 0 && intent.Length > prefix.Length && intent.StartsWith(prefix, StringComparison.Ordinal))
+            intent = intent[prefix.Length..].TrimStart();
 
         int h = seconds / 3600, m = seconds / 60 % 60, s = seconds % 60;
-        string hours = h > 0 ? $"{h}小时" : "";
-        string minutes = m == 0 ? "" : s == 0 ? $"{m}分钟" : $"{m}分";
-        string duration = s > 0 || seconds == 0 ? $"{hours}{minutes}{s}秒" : hours + minutes;
-        return $"AI 助手正在操作电脑：{intent} · 还需 {duration}";
+        var parts = new List<string>(3);
+        if (h > 0) parts.Add(string.Format(Strings.Hours, h));
+        if (m > 0) parts.Add(string.Format(s == 0 ? Strings.Minutes : Strings.MinutesBeforeSeconds, m));
+        if (s > 0 || seconds == 0) parts.Add(string.Format(Strings.Seconds, s));
+        return string.Format(Strings.TaskBanner, intent, string.Join(Strings.TimeSeparator, parts));
     }
 }

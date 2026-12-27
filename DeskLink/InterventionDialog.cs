@@ -15,13 +15,13 @@ internal sealed class InterventionDialog : Form
     };
     private readonly TextBox reason = new()
     {
-        Width = 190, MaxLength = 240, AccessibleName = "接管原因（选填）",
+        Width = 190, MaxLength = 240, AccessibleName = Strings.TakeoverReason,
         Margin = new Padding(12, 0, 12, 0), Anchor = AnchorStyles.Left,
         BorderStyle = BorderStyle.None
     };
     private readonly Button resume = new()
     {
-        Text = "让 AI 继续操作", Height = 40, Margin = new Padding(0, 0, 0, 9),
+        Text = Strings.ContinueButton, Height = 40, Margin = new Padding(0, 0, 0, 9),
         Anchor = AnchorStyles.Left | AnchorStyles.Right,
         BackColor = Color.FromArgb(21, 93, 179), ForeColor = Color.White, FlatStyle = FlatStyle.Flat
     };
@@ -88,7 +88,7 @@ internal sealed class InterventionDialog : Form
     internal InterventionDialog(string task)
     {
         SuspendLayout();
-        Text = "DeskLink · 桌面控制";
+        Text = Strings.InterventionTitle;
         BackColor = Color.White;
         FormBorderStyle = FormBorderStyle.None;
         ControlBox = false;
@@ -108,7 +108,7 @@ internal sealed class InterventionDialog : Form
         var headingFont = new Font(Font.FontFamily, 11.5f, FontStyle.Bold);
         var heading = new Label
         {
-            Text = "已暂停 AI 助手对电脑的操作", AutoSize = true, Margin = new Padding(0, 0, 0, 12),
+            Text = Strings.PausedHeading, AutoSize = true, Margin = new Padding(0, 0, 0, 12),
             Font = headingFont
         };
         heading.Disposed += (_, _) => headingFont.Dispose();
@@ -119,7 +119,7 @@ internal sealed class InterventionDialog : Form
         };
         taskRow.Controls.Add(new Label
         {
-            Text = "AI 助手当前的任务：", AutoSize = true, Margin = Padding.Empty,
+            Text = Strings.TaskLabel, AutoSize = true, Margin = new Padding(0, 0, 4, 0),
             ForeColor = Color.FromArgb(71, 85, 105)
         });
         var intentFont = new Font(Font, FontStyle.Bold);
@@ -135,7 +135,8 @@ internal sealed class InterventionDialog : Form
         };
         var deny = new Button
         {
-            Text = "停止 AI 操作并接管电脑", Width = 174, Height = 38, Margin = Padding.Empty, FlatStyle = FlatStyle.Flat,
+            Text = Strings.TakeOverButton, AutoSize = true, MinimumSize = new Size(174, 38),
+            Margin = Padding.Empty, FlatStyle = FlatStyle.Flat,
             ForeColor = Color.FromArgb(155, 34, 39), BackColor = Color.FromArgb(255, 235, 235)
         };
         deny.FlatAppearance.BorderSize = resume.FlatAppearance.BorderSize = 0;
@@ -148,7 +149,7 @@ internal sealed class InterventionDialog : Form
         layout.Controls.Add(refusal);
         layout.Controls.Add(new Label
         {
-            Text = "按 Esc 直接接管电脑，不发送原因", AutoSize = true,
+            Text = Strings.EscapeHint, AutoSize = true,
             Margin = new Padding(0, 9, 0, 0), ForeColor = Color.FromArgb(71, 85, 105)
         });
         ActiveControl = resume;

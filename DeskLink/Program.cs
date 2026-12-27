@@ -23,8 +23,8 @@ internal sealed class Tray : ApplicationContext
     private readonly ForegroundGate foreground;
     private readonly ContextMenuStrip menu = new();
     private readonly ToolStripMenuItem status = new() { Enabled = false };
-    private readonly ToolStripMenuItem pause = new("Pause access");
-    private readonly ToolStripMenuItem copy = new("Copy token");
+    private readonly ToolStripMenuItem pause = new(Strings.PauseAccess);
+    private readonly ToolStripMenuItem copy = new(Strings.CopyToken);
     private readonly Icon icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
     private readonly NotifyIcon tray;
     private Preferences preferences = Preferences.Default();
@@ -41,9 +41,9 @@ internal sealed class Tray : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(pause);
         menu.Items.Add(copy);
-        menu.Items.Add("Settings…", null, (_, _) => Configure());
+        menu.Items.Add(Strings.SettingsMenu, null, (_, _) => Configure());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        menu.Items.Add(Strings.Exit, null, (_, _) => ExitThread());
         menu.Opening += (_, args) => { args.Cancel = editing || exiting; };
         pause.Click += (_, _) =>
         {
@@ -55,9 +55,9 @@ internal sealed class Tray : ApplicationContext
         copy.Click += (_, _) =>
         {
             try { Clipboard.SetText(preferences.Token); }
-            catch { Alert("The clipboard is busy. Try copying the token again."); }
+            catch { Alert(Strings.ClipboardBusy); }
         };
-        tray = new NotifyIcon { ContextMenuStrip = menu, Icon = icon, Text = "DeskLink · Starting", Visible = true };
+        tray = new NotifyIcon { ContextMenuStrip = menu, Icon = icon, Text = Strings.Starting, Visible = true };
         tray.DoubleClick += (_, _) => Configure();
         try
         {
@@ -67,7 +67,7 @@ internal sealed class Tray : ApplicationContext
             preferences = ready;
             Start();
         }
-        catch (Exception e) { Alert("API offline. Open Settings to retry. " + e.GetBaseException().Message); }
+        catch (Exception e) { Alert(string.Format(Strings.ApiOffline, UiErrors.Describe(e))); }
         UpdateStatus();
     }
 
@@ -76,11 +76,11 @@ internal sealed class Tray : ApplicationContext
 
     private void UpdateStatus()
     {
-        var state = server == null ? "Offline" : paused ? "Paused" : "Listening";
+        var state = server == null ? Strings.Offline : paused ? Strings.Paused : Strings.Listening;
         status.Text = $"{state} · {preferences.Validate().Url}";
-        tray.Text = "DeskLink · " + state + $" · Port {preferences.Port}";
+        tray.Text = string.Format(Strings.TrayStatus, state, preferences.Port);
         tray.Icon = server == null || paused ? SystemIcons.Warning : icon;
-        pause.Text = paused ? "Resume access" : "Pause access";
+        pause.Text = paused ? Strings.ResumeAccess : Strings.PauseAccess;
         copy.Enabled = pause.Enabled = server != null;
     }
 
@@ -133,7 +133,7 @@ internal sealed class Tray : ApplicationContext
         }
         catch (Exception e)
         {
-            MessageBox.Show("Could not apply settings. " + e.GetBaseException().Message,
+            MessageBox.Show(string.Format(Strings.ApplyFailed, UiErrors.Describe(e)),
                 "DeskLink", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally

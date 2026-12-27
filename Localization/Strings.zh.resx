@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="PauseAccess" xml:space="preserve">
+    <value>暂停访问</value>
+  </data>
+  <data name="ResumeAccess" xml:space="preserve">
+    <value>恢复访问</value>
+  </data>
+  <data name="CopyToken" xml:space="preserve">
+    <value>复制令牌</value>
+  </data>
+  <data name="SettingsMenu" xml:space="preserve">
+    <value>设置…</value>
+  </data>
+  <data name="Exit" xml:space="preserve">
+    <value>退出</value>
+  </data>
+  <data name="ClipboardBusy" xml:space="preserve">
+    <value>剪贴板正忙，请重新复制令牌。</value>
+  </data>
+  <data name="Starting" xml:space="preserve">
+    <value>DeskLink · 正在启动</value>
+  </data>
+  <data name="ApiOffline" xml:space="preserve">
+    <value>API 离线。请打开设置重试。{0}</value>
+    <comment>{0} = error details</comment>
+  </data>
+  <data name="Offline" xml:space="preserve">
+    <value>离线</value>
+  </data>
+  <data name="Paused" xml:space="preserve">
+    <value>已暂停</value>
+  </data>
+  <data name="Listening" xml:space="preserve">
+    <value>正在监听</value>
+  </data>
+  <data name="TrayStatus" xml:space="preserve">
+    <value>DeskLink · {0} · 端口 {1}</value>
+    <comment>{0} = status, {1} = port</comment>
+  </data>
+  <data name="ApplyFailed" xml:space="preserve">
+    <value>无法应用设置。{0}</value>
+    <comment>{0} = error details</comment>
+  </data>
+  <data name="SettingsTitle" xml:space="preserve">
+    <value>DeskLink 设置</value>
+  </data>
+  <data name="AccessPaused" xml:space="preserve">
+    <value>设置窗口打开时，API 访问已暂停。</value>
+  </data>
+  <data name="ListeningAddress" xml:space="preserve">
+    <value>监听 IP 地址</value>
+  </data>
+  <data name="Port" xml:space="preserve">
+    <value>端口</value>
+  </data>
+  <data name="BearerToken" xml:space="preserve">
+    <value>访问令牌</value>
+  </data>
+  <data name="GenerateToken" xml:space="preserve">
+    <value>生成新令牌</value>
+  </data>
+  <data name="ShowToken" xml:space="preserve">
+    <value>显示令牌</value>
+  </data>
+  <data name="EnableShell" xml:space="preserve">
+    <value>启用命令行（PowerShell/cmd/pwsh）和文件传输</value>
+  </data>
+  <data name="ShellWarning" xml:space="preserve">
+    <value>启用后，持有令牌的人可以当前 Windows 用户的身份执行任意 PowerShell、pwsh 或 cmd 命令，并读写文件。</value>
+  </data>
+  <data name="Save" xml:space="preserve">
+    <value>保存</value>
+  </data>
+  <data name="Cancel" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="EnterAddress" xml:space="preserve">
+    <value>请输入 IP 地址。</value>
+  </data>
+  <data name="LocalHelp" xml:space="preserve">
+    <value>本机 HTTP。仅允许这台电脑上的客户端连接。</value>
+  </data>
+  <data name="NetworkHelp" xml:space="preserve">
+    <value>网络 HTTP。网络中持有令牌的人都能控制这台电脑。请仅在可信的局域网或 VPN 中使用。0.0.0.0 和 :: 会监听所有网络接口。</value>
+  </data>
+  <data name="InvalidAddress" xml:space="preserve">
+    <value>请输入 IPv4 地址或非链路本地的 IPv6 地址。</value>
+  </data>
+  <data name="InvalidPort" xml:space="preserve">
+    <value>端口必须介于 1 和 65535 之间。</value>
+  </data>
+  <data name="InvalidToken" xml:space="preserve">
+    <value>令牌长度须为 32 至 128 个字符，只能使用英文字母、数字和 - . _ ~ + / =。</value>
+  </data>
+  <data name="InterventionTitle" xml:space="preserve">
+    <value>DeskLink · 桌面控制</value>
+  </data>
+  <data name="PausedHeading" xml:space="preserve">
+    <value>已暂停 AI 助手对电脑的操作</value>
+  </data>
+  <data name="TaskLabel" xml:space="preserve">
+    <value>AI 助手当前的任务：</value>
+  </data>
+  <data name="ContinueButton" xml:space="preserve">
+    <value>让 AI 继续操作</value>
+  </data>
+  <data name="TakeOverButton" xml:space="preserve">
+    <value>停止 AI 操作并接管电脑</value>
+  </data>
+  <data name="TakeoverReason" xml:space="preserve">
+    <value>接管原因（选填）</value>
+  </data>
+  <data name="EscapeHint" xml:space="preserve">
+    <value>按 Esc 直接接管电脑，不发送原因</value>
+  </data>
+  <data name="ResumeBanner" xml:space="preserve">
+    <value>1 秒后继续操作</value>
+  </data>
+  <data name="TaskBanner" xml:space="preserve">
+    <value>AI 助手正在操作电脑：{0} · 还需 {1}</value>
+    <comment>{0} = client-supplied task, {1} = remaining lease time</comment>
+  </data>
+  <data name="RedundantTaskPrefix" xml:space="preserve">
+    <value>正在</value>
+    <comment>Optional prefix already expressed in the banner. Leave empty to keep the entire task.</comment>
+  </data>
+  <data name="Hours" xml:space="preserve">
+    <value>{0}小时</value>
+    <comment>Short unit. {0} = total hours (can exceed 24).</comment>
+  </data>
+  <data name="Minutes" xml:space="preserve">
+    <value>{0}分钟</value>
+    <comment>Short unit. {0} = minutes without seconds.</comment>
+  </data>
+  <data name="MinutesBeforeSeconds" xml:space="preserve">
+    <value>{0}分</value>
+    <comment>Short unit. {0} = minutes followed by seconds.</comment>
+  </data>
+  <data name="Seconds" xml:space="preserve">
+    <value>{0}秒</value>
+    <comment>Short unit. {0} = seconds.</comment>
+  </data>
+  <data name="TimeSeparator" xml:space="preserve">
+    <value></value>
+    <comment>Separator between duration components. May be empty.</comment>
+  </data>
+</root>

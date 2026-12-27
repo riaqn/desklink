@@ -20,18 +20,7 @@ static int FreePort()
     return ((IPEndPoint)socket.LocalEndpoint).Port;
 }
 
-foreach (var (seconds, expectedTime) in new[]
-{
-    (0, "0秒"), (1, "1秒"), (60, "1分钟"), (330, "5分30秒"), (3599, "59分59秒"),
-    (3600, "1小时"), (3605, "1小时5秒"), (3720, "1小时2分钟"), (3723, "1小时2分3秒"),
-    (86400, "24小时"), (int.MaxValue, "596523小时14分7秒")
-})
-    Check(DeskLink.BannerText.Format("检查打印机", seconds) == $"AI 助手正在操作电脑：检查打印机 · 还需 {expectedTime}",
-        $"banner shows the task followed by {expectedTime}");
-Check(DeskLink.BannerText.Format("正在 检查打印机", 330) == "AI 助手正在操作电脑：检查打印机 · 还需 5分30秒",
-    "banner avoids repeating 正在 in the task");
-Check(DeskLink.BannerText.Format("检查打印机", 330, restoring: true) == "1 秒后继续操作",
-    "manual resume shows the one-second cooldown separately from the lease");
+LocalizationTests.Run(Check);
 
 {
     var local = new ForegroundGate();

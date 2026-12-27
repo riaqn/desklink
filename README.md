@@ -13,11 +13,17 @@ DeskLink is a Windows tray app that gives authenticated clients access to the cu
 
 **Use DeskLink only on a trusted private LAN or VPN.** Anyone with network access and the token can control this PC with your Windows user privileges. Use **Pause access** to suspend the API and release any foreground lease, or **Exit** to stop it. Settings and token are stored under `%LOCALAPPDATA%\DeskLink\settings.bin`, protected with Windows DPAPI for the current user.
 
+## Display language
+
+When built from this source, DeskLink follows the current user's Windows display language. Chinese display languages use Simplified Chinese. Other languages use English. The task description comes from the client. The [v1.5.0 downloads](https://github.com/riaqn/desklink/releases/tag/v1.5.0) still have English tray controls and Chinese interruption prompts.
+
+To add a language, copy `Localization/Strings.resx` to a culture-specific file such as `Localization/Strings.fr.resx`. Translate the values, preserving the resource names and numbered placeholders. Rebuild to include the translation. Missing entries fall back to English.
+
 ## Foreground leases
 
 One client at a time can control the desktop. **Clients must request a duration and pass the returned lease ID on every `user32`, `uia` and `wgc` call**, including reads and screenshots. Keep the Bearer token on every request. Shell commands and file transfers work independently of the lease.
 
-1. Send `POST /v1/foreground/acquire` with `Content-Type: application/json` and `{"intent":"检查标签打印设置","seconds":60}`. Omit the lease header for a new lease. The intent must be one nonblank line of up to 120 characters. Every monitor shows the task followed by the remaining lease time in a click-through banner, so keep private details out of the intent. The countdown uses Chinese time units, such as `还需 5分30秒`. Windows Graphics Capture excludes the overlay.
+1. Send `POST /v1/foreground/acquire` with `Content-Type: application/json` and `{"intent":"Check printer settings","seconds":60}`. Omit the lease header for a new lease. The intent must be one nonblank line of up to 120 characters. Every monitor shows the task followed by the remaining lease time in a click-through banner, so keep private details out of the intent. For example, a 330-second lease shows `5m 30s left` in English or `还需 5分30秒` in Chinese. Windows Graphics Capture excludes the overlay.
 2. On success, expect a response such as `{"held":true,"leaseId":"<id>","grantedSeconds":60,"remainingSeconds":60}`. Save the opaque ID and send `X-DeskLink-Lease: <id>` on each GUI call. Run operations one at a time. Every GUI response reports `X-DeskLink-Remaining-Seconds`, including PNG files and errors. JSON results also include `remainingSeconds` at the top level.
 3. To add time, send `POST /v1/foreground/extend` with the lease header and `{"seconds":30}`. The response reports the new balance, for example `{"held":true,"remainingSeconds":75}`. The intent and event stream stay unchanged. To change the intent and **reset** the duration, repeat `acquire` with the lease header and both fields. The lease ID stays the same and any previous event stream ends.
 4. Send `POST /v1/foreground/release` with the lease header and no body as soon as the task finishes. This returns `{"held":false,"remainingSeconds":0}`, dismisses any pending dialog and discards queued GUI calls. Retrying with the old ID while idle returns the same result and preserves any takeover status. Release before slow background work when possible.
@@ -50,10 +56,10 @@ The ordinary 20-second deadline for GUI requests still applies. A request timeou
 
 | Choice | Result |
 |---|---|
-| 让 AI 继续操作 · Continue | Let held keys and buttons finish, restore the cursor and let Windows choose the foreground window. After a manual choice, the banner shows `1 秒后继续操作` for one second while ordinary input is ignored, then returns to the task and countdown. An unexpired tool request returns normally on the same lease and event stream. |
+| Let AI continue · 让 AI 继续操作 | Let held keys and buttons finish, restore the cursor and let Windows choose the foreground window. After a manual choice, the banner shows `Resuming in 1 second` for one second while ordinary input is ignored, then returns to the task and countdown. An unexpired tool request returns normally on the same lease and event stream. |
 | Esc while the dialog is open | Take over immediately, even while editing the reason. The draft stays private. If Esc opened the dialog, release it and press it again to take over. Holding it down cannot confirm takeover. |
 | No further input for 10 seconds | Continue automatically once the cursor is restored. There is no cooldown. An unsubmitted reason stays private. |
-| 停止 AI 操作并接管电脑 · Take over | Leave the pointer where it is, release control and notify the agent. The user can include a short reason. Pending GUI requests return HTTP 409 with `foreground_preempted`. |
+| Stop AI and take over · 停止 AI 操作并接管电脑 | Leave the pointer where it is, release control and notify the agent. The user can include a short reason. Pending GUI requests return HTTP 409 with `foreground_preempted`. |
 
 The borderless dialog stays on top and ignores ordinary close requests. Switching apps with Alt+Tab works. If the foreground switches to another app, the dialog loses focus after activation, Windows switches desktops or DeskLink cannot restore the cursor, control returns to the user. A window above a shade can receive a click without taking focus. DeskLink does not track those clicks or check the previous app’s state before continuing.
 

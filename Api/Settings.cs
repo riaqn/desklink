@@ -7,6 +7,8 @@ namespace DeskLink.Api;
 
 public sealed class Settings
 {
+    public sealed class ValidationException(string message, string paramName) : ArgumentException(message, paramName) { }
+
     public IPAddress Address { get; }
     public int Port { get; }
     public string Token { get; }
@@ -19,11 +21,11 @@ public sealed class Settings
         if (!IPAddress.TryParse(address, out var ip) || ip.IsIPv4MappedToIPv6 ||
             ip.IsIPv6Multicast || ip.IsIPv6LinkLocal || ip.Equals(IPAddress.Broadcast) ||
             (ip.AddressFamily == AddressFamily.InterNetworkV6 && ip.ScopeId != 0))
-            throw new ArgumentException("Enter an IPv4 or non-link-local IPv6 listening address.");
-        if (port is < 1 or > 65535) throw new ArgumentException("Port must be between 1 and 65535.");
+            throw new ValidationException("Enter an IPv4 or non-link-local IPv6 listening address.", nameof(address));
+        if (port is < 1 or > 65535) throw new ValidationException("Port must be between 1 and 65535.", nameof(port));
         if (token is null || token.Length is < 32 or > 128 ||
             !token.All(c => char.IsAsciiLetterOrDigit(c) || "-._~+/=".Contains(c)))
-            throw new ArgumentException("Use 32–128 letters, digits or - . _ ~ + / = for the token.");
+            throw new ValidationException("Use 32–128 letters, digits or - . _ ~ + / = for the token.", nameof(token));
         Address = ip;
         Port = port;
         Token = token;
