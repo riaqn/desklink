@@ -19,7 +19,7 @@ public sealed class Server : IAsyncDisposable
 {
     private const string LeaseHeader = "X-DeskLink-Lease";
     private const string RemainingHeader = "X-DeskLink-Remaining-Seconds";
-    private sealed record AcquireBody(string Intent, int Seconds);
+    private sealed record AcquireBody(string Name, string Intent, int Seconds);
     private sealed record ExtendBody(int Seconds);
     private sealed record ShellBody(string Command, string? WorkingDirectory = null);
     private sealed record Grant(string LeaseId, int GrantedSeconds)
@@ -145,12 +145,12 @@ public sealed class Server : IAsyncDisposable
         var request = context.Request;
         var response = context.Response;
         var body = await ReadBody<AcquireBody>(request, cancel);
-        string intent = BannerIntent(body.Intent);
+        var task = new ForegroundTask(BannerField(body.Name, "name"), BannerField(body.Intent, "intent"));
         bool streaming = request.GetTypedHeaders().Accept?.Any(media =>
             media.MediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase) &&
             media.Quality is null or > 0) == true;
         var watch = streaming ? new ForegroundGate.Watch() : null;
-        var (id, remainingSeconds) = await foreground.AcquireAsync(intent, body.Seconds, watch, cancel, leaseId, tryOnly, start);
+        var (id, remainingSeconds) = await foreground.AcquireAsync(task, body.Seconds, watch, cancel, leaseId, tryOnly, start);
         if (id == null)
         {
             await response.WriteAsJsonAsync(new { held = false, remainingSeconds }, Json, cancel);
@@ -163,13 +163,13 @@ public sealed class Server : IAsyncDisposable
             await response.WriteAsJsonAsync(grant, Json, cancel);
     }
 
-    private static string BannerIntent(string? text)
+    private static string BannerField(string? text, string field)
     {
         // JSON Schema maxLength counts Unicode code points, including emoji.
         if (text == null || text.EnumerateRunes().Count() > 120 ||
-            text.All(c => char.IsWhiteSpace(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format) ||
+            text.EnumerateRunes().All(r => Rune.IsWhiteSpace(r) || Rune.GetUnicodeCategory(r) == UnicodeCategory.Format) ||
             text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029' or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069'))
-            throw ApiError.Bad("intent must be one nonempty line of up to 120 characters.");
+            throw ApiError.Bad($"{field} must be one nonempty line of up to 120 characters.");
         return text.Trim();
     }
 

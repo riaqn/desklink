@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -25,7 +26,7 @@ LocalizationTests.Run(Check);
 {
     var local = new ForegroundGate();
     var watch = new ForegroundGate.Watch();
-    await local.AcquireAsync("检查", 60, watch, default);
+    await local.AcquireAsync(new("助手", "检查"), 60, watch, default);
     var escape = new DeskLink.DialogEscape();
     var decision = local.Intervene(1, "keyboard")!;
     Check(!escape.Intercept(false, local, null) && !decision.IsFinished,
@@ -41,7 +42,7 @@ LocalizationTests.Run(Check);
         "Escape sends a takeover without a draft");
     Check(!escape.Intercept(true, local, decision), "a finished decision cannot swallow Escape during teardown");
 
-    var leaseId = (await local.AcquireAsync("检查", 60, null, default)).LeaseId;
+    var leaseId = (await local.AcquireAsync(new("助手", "检查"), 60, null, default)).LeaseId;
     var next = local.Intervene(2, "mouse")!;
     Check(!escape.Intercept(false, local, null) && !next.IsFinished, "Escape cannot take over during cooldown");
     local.Continue(next);
@@ -122,7 +123,22 @@ foreach (var (ip, port, token) in new[] { ("host", 42, secret), ("::1", 0, secre
 var backend = new TestDesktop();
 var host = new TestForegroundHost();
 var clock = new ManualTimeProvider();
-var gate = new ForegroundGate(host, clock);
+ForegroundGate GateInLanguage(string language)
+{
+    var original = CultureInfo.CurrentUICulture;
+    try
+    {
+        CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
+        return new ForegroundGate(host, clock);
+    }
+    finally { CultureInfo.CurrentUICulture = original; }
+}
+foreach (var (language, expected) in new[] { ("zh-TW", "zh-TW"), ("sr-Latn-RS", "sr-Latn-RS"), ("", "und") })
+{
+    var status = JsonSerializer.SerializeToElement(await GateInLanguage(language).StatusAsync());
+    Check(status.GetProperty("language").GetString() == expected, $"PC display language '{language}' reports {expected}");
+}
+var gate = GateInLanguage("fr-FR");
 await using (var api = new Server(settings, backend, gate))
 {
     await api.StartAsync();
@@ -156,7 +172,11 @@ await using (var api = new Server(settings, backend, gate))
     await DeniedGui(client.GetAsync("/v1/uia/focused"), 503, "paused GUI access");
     api.Resume();
 
+    client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-CN");
     var fg = (await Expect(client.GetAsync("/v1/foreground"), 200, "valid token on /v1/foreground"))!.Value;
+    client.DefaultRequestHeaders.AcceptLanguage.Clear();
+    Check(fg.GetProperty("language").GetString() == "fr-FR",
+        "status preserves the PC's display language despite English resource fallback and a Chinese client");
     Check(!fg.GetProperty("held").GetBoolean() && !fg.GetProperty("preempted").GetBoolean() &&
           fg.GetProperty("remainingSeconds").GetInt32() == 0 && !fg.TryGetProperty("leaseId", out _),
           "initial foreground idle");
@@ -180,6 +200,17 @@ await using (var api = new Server(settings, backend, gate))
           !paths.TryGetProperty("/v1/cmd", out _) &&
           !paths.TryGetProperty("/v1/pwsh", out _) &&
           paths.TryGetProperty("/v1/fs", out _), "OpenAPI contract (19 port-grouped paths)");
+    var statusSchema = paths.GetProperty("/v1/foreground").GetProperty("get").GetProperty("responses")
+        .GetProperty("200").GetProperty("content").GetProperty("application/json").GetProperty("schema");
+    Check(statusSchema.GetProperty("required").EnumerateArray().Any(p => p.GetString() == "language") &&
+        statusSchema.GetProperty("properties").GetProperty("language").GetProperty("type").GetString() == "string",
+        "OpenAPI requires the Windows display language in foreground status");
+    var acquireSchema = spec.RootElement.GetProperty("components").GetProperty("requestBodies").GetProperty("Acquire")
+        .GetProperty("content").GetProperty("application/json").GetProperty("schema");
+    var nameSchema = acquireSchema.GetProperty("properties").GetProperty("name");
+    Check(acquireSchema.GetProperty("required").EnumerateArray().Any(p => p.GetString() == "name") &&
+        nameSchema.GetProperty("type").GetString() == "string" && nameSchema.GetProperty("minLength").GetInt32() == 1 &&
+        nameSchema.GetProperty("maxLength").GetInt32() == 120, "OpenAPI requires a 1–120 character agent name");
     var shells = spec.RootElement.GetProperty("components").GetProperty("responses").GetProperty("ShellOutput")
         .GetProperty("content").GetProperty("application/json").GetProperty("schema")
         .GetProperty("properties").GetProperty("shell").GetProperty("enum");
@@ -236,7 +267,8 @@ await using (var api = new Server(settings, backend, gate))
 
     const string acquirePath = "/v1/foreground/acquire", tryPath = "/v1/foreground/try_acquire",
         extendPath = "/v1/foreground/extend", releasePath = "/v1/foreground/release";
-    const string defaultIntent = "正在检查打印设置";
+    const string defaultName = "打印助手", defaultIntent = "正在检查打印设置";
+    var defaultTask = new ForegroundTask(defaultName, defaultIntent);
     string leaseId = "";
     async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? id, object? body = null,
         CancellationToken cancel = default, bool stream = false)
@@ -259,20 +291,23 @@ await using (var api = new Server(settings, backend, gate))
             grant.GetProperty("remainingSeconds").GetInt32() == seconds, $"granted {seconds}s and a lease ID");
         return id!;
     }
-    async Task Acquire(string label, string intent = defaultIntent, int seconds = 60, bool tryOnly = false)
+    async Task Acquire(string label, string intent = defaultIntent, int seconds = 60, bool tryOnly = false,
+        string name = defaultName)
     {
-        var call = client.PostAsJsonAsync(tryOnly ? tryPath : acquirePath, new { intent, seconds });
+        var call = client.PostAsJsonAsync(tryOnly ? tryPath : acquirePath, new { name, intent, seconds });
         var response = (await Expect(call.WaitAsync(TimeSpan.FromSeconds(5)), 200, label))!.Value;
         var id = GrantId(response, seconds);
         Check(id != leaseId, "fresh acquisition gets a new ID");
         leaseId = id;
     }
-    Task<HttpResponseMessage> OpenStream(string intent, string? id = null, int seconds = 60, bool tryOnly = false) =>
-        Send(HttpMethod.Post, tryOnly ? tryPath : acquirePath, id, new { intent, seconds }, stream: true)
+    Task<HttpResponseMessage> OpenStream(string intent, string? id = null, int seconds = 60, bool tryOnly = false,
+        string name = defaultName) =>
+        Send(HttpMethod.Post, tryOnly ? tryPath : acquirePath, id, new { name, intent, seconds }, stream: true)
             .WaitAsync(TimeSpan.FromSeconds(5));
-    async Task<HttpResponseMessage> Watch(string intent = defaultIntent, string? id = null, int seconds = 60, bool tryOnly = false)
+    async Task<HttpResponseMessage> Watch(string intent = defaultIntent, string? id = null, int seconds = 60,
+        bool tryOnly = false, string name = defaultName)
     {
-        var response = await OpenStream(intent, id, seconds, tryOnly);
+        var response = await OpenStream(intent, id, seconds, tryOnly, name);
         Check(response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType == "text/event-stream",
             "acquire opens authenticated SSE");
         return response;
@@ -286,25 +321,31 @@ await using (var api = new Server(settings, backend, gate))
     async Task<string> StreamId(IAsyncEnumerator<SseItem<string>> events, int seconds = 60) =>
         GrantId(JsonSerializer.Deserialize<JsonElement>((await Next(events, "acquired")).Data), seconds);
 
-    await Expect(client.PostAsJsonAsync(acquirePath + "?turnId=a", new { intent = "task", seconds = 10 }), 400, "unexpected turnId on acquire");
+    await Expect(client.PostAsJsonAsync(acquirePath + "?turnId=a", new { name = defaultName, intent = "task", seconds = 10 }),
+        400, "unexpected turnId on acquire");
     await Expect(client.GetAsync("/v1/foreground?turnId=a"), 400, "unexpected turnId on status");
     await Expect(client.PostAsync(releasePath + "?turnId=a", null), 400, "unexpected turnId on release");
     await Expect(client.GetAsync("/v1/user32/windows?turnId=a"), 400, "unexpected turnId on GUI");
     foreach (var path in new[] { acquirePath, tryPath })
     {
-        await Expect(client.PostAsJsonAsync(path, new { seconds = 10 }), 400, "missing intent");
-        await Expect(client.PostAsJsonAsync(path, new { intent = "task" }), 400, "missing lease duration");
+        await Expect(client.PostAsJsonAsync(path, new { intent = "task", seconds = 10 }), 400, "missing name");
+        await Expect(client.PostAsJsonAsync(path, new { name = defaultName, seconds = 10 }), 400, "missing intent");
+        await Expect(client.PostAsJsonAsync(path, new { name = defaultName, intent = "task" }), 400, "missing lease duration");
         foreach (var seconds in new object?[] { null, 0, -1, 1.5, "60", 2147483648L })
-            await Expect(client.PostAsJsonAsync(path, new { intent = "task", seconds }), 400, "invalid lease duration");
-        foreach (var bad in new[] { " ", " \u200B ", "a\nb", "a\u202Eb", new string('x', 121) })
-            await Expect(client.PostAsJsonAsync(path, new { intent = bad, seconds = 1 }), 400, "invalid intent");
+            await Expect(client.PostAsJsonAsync(path, new { name = defaultName, intent = "task", seconds }), 400, "invalid lease duration");
+        foreach (var bad in new object?[] { null, 1, "", " ", " \u200B ", "\U000E0061", "a\nb", "a\tb", "a\u2028b",
+            "a\u2029b", "a\u202Eb", "a\u2066b", new string('x', 121) })
+        {
+            await Expect(client.PostAsJsonAsync(path, new { name = bad, intent = "task", seconds = 1 }), 400, "invalid name");
+            await Expect(client.PostAsJsonAsync(path, new { name = defaultName, intent = bad, seconds = 1 }), 400, "invalid intent");
+        }
     }
     await Expect(client.PostAsJsonAsync("/v1/foreground/intent", new { intent = "test" }), 404,
         "removed standalone intent endpoint");
     Check(host.Acquires == 0, "invalid acquire did not activate hooks");
-    await Acquire("acquire foreground", seconds: int.MaxValue);
+    await Acquire("acquire foreground", $" {defaultIntent} ", seconds: int.MaxValue, name: $"  {defaultName} ");
     Check(host.Acquires == 1 && host.Releases == 0, "host notified on acquire");
-    Check(host.Intent == defaultIntent, "intent shown on acquisition");
+    Check(host.CurrentTask == defaultTask, "acquisition shows the trimmed agent name and intent");
     client.DefaultRequestHeaders.Add("Origin", "https://example.org");
     await DeniedGui(OwnerGet("/v1/user32/windows"), 403, "blocked browser with a valid lease ID");
     client.DefaultRequestHeaders.Remove("Origin");
@@ -312,6 +353,7 @@ await using (var api = new Server(settings, backend, gate))
     foreach (var id in new[] { null, "someone-else", leaseId })
     {
         var status = (await Expect(Send(HttpMethod.Get, "/v1/foreground", id), 200, "passive status"))!.Value;
+        Check(status.GetProperty("language").GetString() == "fr-FR", "display language is independent of lease ownership");
         Check(status.GetProperty("held").GetBoolean() && status.GetProperty("owned").GetBoolean() == (id == leaseId) &&
             status.GetProperty("remainingSeconds").GetInt32() == int.MaxValue - 1 && !status.TryGetProperty("leaseId", out _),
             "status rounds up, identifies the owner and keeps its ID private");
@@ -324,27 +366,40 @@ await using (var api = new Server(settings, backend, gate))
     }
     await Conflict(Send(HttpMethod.Get, "/v1/uia/focused", "someone-else"), "invalid_lease", "wrong ID on GUI call");
     await Expect(Send(HttpMethod.Post, releasePath, $"{leaseId}, {leaseId}"), 400, "ambiguous lease header");
-    await Conflict(Send(HttpMethod.Post, acquirePath, "someone-else", new { intent = "update", seconds = 30 }),
-        "invalid_lease", "non-owner refresh");
+    foreach (var path in new[] { acquirePath, tryPath })
+        await Conflict(Send(HttpMethod.Post, path, "someone-else", new { name = "Other", intent = "update", seconds = 30 }),
+            "invalid_lease", "non-owner refresh");
+    Check(host.CurrentTask == defaultTask, "non-owner cannot change the agent name or intent");
     foreach (var call in new[] {
-        client.PostAsJsonAsync(tryPath, new { intent = "busy", seconds = 30 }),
-        OpenStream("busy", tryOnly: true) })
+        client.PostAsJsonAsync(tryPath, new { name = "Other", intent = "busy", seconds = 30 }),
+        OpenStream("busy", tryOnly: true, name: "Other") })
     {
         var busy = (await Expect(call.WaitAsync(TimeSpan.FromSeconds(2)), 200, "busy try_acquire returns JSON promptly"))!.Value;
         Check(!busy.GetProperty("held").GetBoolean() && !busy.TryGetProperty("leaseId", out _) &&
-            busy.GetProperty("remainingSeconds").GetInt32() == int.MaxValue - 1 && host.Intent == defaultIntent &&
+            busy.GetProperty("remainingSeconds").GetInt32() == int.MaxValue - 1 && host.CurrentTask == defaultTask &&
             backend.Last == null && host.Releases == 0, "busy try_acquire leaves the original lease untouched");
     }
-    await Expect(OwnerPost(acquirePath, new { intent = new string('x', 119) + "🔎", seconds = 60 }), 200,
-        "120 Unicode code points fit the intent schema");
-    var refreshed = (await Expect(OwnerPost(acquirePath, new { intent = "检查标签", seconds = 30 }), 200,
-        "second acquire refreshes intent"))!.Value;
-    Check(GrantId(refreshed, 30) == leaseId && host.Intent == "检查标签", "refresh resets time on the same lease");
-    await Expect(OwnerPost(acquirePath, new { intent = "  ", seconds = 1 }), 400, "invalid repeated acquire");
-    Check(host.Intent == "检查标签", "invalid acquire leaves the banner unchanged");
+    var maxLine = new string('x', 119) + "🔎";
+    await Expect(OwnerPost(acquirePath, new { name = maxLine, intent = maxLine, seconds = 60 }), 200,
+        "120 Unicode code points fit both name and intent");
+    var refreshed = (await Expect(OwnerPost(acquirePath, new { name = "标签助手", intent = "检查标签", seconds = 30 }), 200,
+        "second acquire refreshes the task"))!.Value;
+    Check(GrantId(refreshed, 30) == leaseId && host.CurrentTask is ("标签助手", "检查标签"),
+        "refresh updates both fields and resets time on the same lease");
+    var renamed = (await Expect(OwnerPost(tryPath, new { name = " 核对助手 ", intent = "检查标签", seconds = 20 }), 200,
+        "try_acquire refreshes the agent name with unchanged intent"))!.Value;
+    Check(GrantId(renamed, 20) == leaseId && host.CurrentTask is ("核对助手", "检查标签"),
+        "name-only refresh trims the name and keeps the same lease");
+    foreach (var path in new[] { acquirePath, tryPath })
+    {
+        await Expect(OwnerPost(path, new { name = " ", intent = "update", seconds = 1 }), 400, "invalid refresh name");
+        await Expect(OwnerPost(path, new { name = "Other", intent = " ", seconds = 1 }), 400, "invalid refresh intent");
+    }
+    Check(host.CurrentTask is ("核对助手", "检查标签") && gate.RemainingSeconds(leaseId) == 20,
+        "invalid acquire leaves the banner and lease duration unchanged");
     Check(host.Acquires == 1, "idempotent acquire does not re-install hooks");
     foreach (var invalid in new object[] { new { }, new { seconds = 0 }, new { seconds = -1 },
-        new { seconds = 1.5 }, new { seconds = "7" }, new { seconds = 7, intent = "update" } })
+        new { seconds = 1.5 }, new { seconds = "7" }, new { seconds = 7, intent = "update" }, new { seconds = 7, name = "Other" } })
         await Expect(OwnerPost(extendPath, invalid), 400, "invalid extension");
     var extended = (await Expect(OwnerPost(extendPath, new { seconds = int.MaxValue }), 200, "extend by maximum int"))!.Value;
     Check(extended.GetProperty("held").GetBoolean() && extended.GetProperty("remainingSeconds").GetInt32() == int.MaxValue,
@@ -404,7 +459,7 @@ await using (var api = new Server(settings, backend, gate))
           preemptErr.GetProperty("reason").GetString() == "mouse", "code=foreground_preempted reason=mouse");
     var relAfterPreempt = (await Expect(OwnerPost(releasePath), 200, "release after preemption is idempotent"))!.Value;
     Check(!relAfterPreempt.GetProperty("held").GetBoolean(), "held=false after release");
-    Check(host.Acquires == 1 && host.Intent == "检查标签", "rejected calls did not touch the host");
+    Check(host.Acquires == 1 && host.CurrentTask is ("核对助手", "检查标签"), "rejected calls did not touch the host");
     var stillPreempted = (await Expect(OwnerGet("/v1/user32/windows"), 409, "release preserves preemption until acquire"))!.Value;
     Check(stillPreempted.GetProperty("code").GetString() == "foreground_preempted", "GUI still sees takeover after idle release");
 
@@ -413,13 +468,20 @@ await using (var api = new Server(settings, backend, gate))
     await using var firstEvents = SseParser.Create(await firstStream.Content.ReadAsStreamAsync()).EnumerateAsync().GetAsyncEnumerator();
     leaseId = await StreamId(firstEvents);
     var firstEventId = firstEvents.Current.EventId;
-    using var secondStream = await Watch("检查表格", leaseId);
+    Check(host.CurrentTask == defaultTask, "streaming acquisition shows the agent and intent");
+    foreach (var path in new[] { acquirePath, tryPath })
+        await Expect(Send(HttpMethod.Post, path, leaseId, new { intent = "update", seconds = 1 }, stream: true),
+            400, "streaming refresh requires a name");
+    Check(host.CurrentTask == defaultTask && gate.RemainingSeconds(leaseId) == 60,
+        "missing name leaves the streaming lease unchanged");
+    using var secondStream = await Watch("检查表格", leaseId, name: "表格助手");
     await using var secondEvents = SseParser.Create(await secondStream.Content.ReadAsStreamAsync()).EnumerateAsync().GetAsyncEnumerator();
     await Next(firstEvents, "replaced");
     Check(await StreamId(secondEvents) == leaseId, "replacement stream keeps the lease ID");
     Check(!string.IsNullOrEmpty(firstEventId) && secondEvents.Current.EventId == firstEventId,
         "refresh preserves the hold's SSE event ID");
-    Check(host.Acquires == 2 && host.Releases == 1 && host.Intent == "检查表格", "streaming acquire updates the banner without reinstalling hooks");
+    Check(host.Acquires == 2 && host.Releases == 1 && host.CurrentTask is ("表格助手", "检查表格"),
+        "streaming acquire updates the banner without reinstalling hooks");
     gate.Preempt("mouse");
     var mouse = await Next(secondEvents, "preempted");
     var evt = JsonSerializer.Deserialize<JsonElement>(mouse.Data);
@@ -472,14 +534,15 @@ await using (var api = new Server(settings, backend, gate))
 
     // A fractional second left on the original lease must survive an
     // extension, with no rounding added to the deadline and no stream reset.
-    using var shortStream = await Watch(seconds: 2, tryOnly: true);
+    using var shortStream = await Watch(seconds: 2, tryOnly: true, name: "短任务助手");
     await using var shortEvents = SseParser.Create(await shortStream.Content.ReadAsStreamAsync()).EnumerateAsync().GetAsyncEnumerator();
     leaseId = await StreamId(shortEvents, 2);
     var shortGen = host.LastAcquiredGen;
     clock.Advance(TimeSpan.FromMilliseconds(1250));
     var extra = (await Expect(OwnerPost(extendPath, new { seconds = 3 }), 200, "extend live stream"))!.Value;
     Check(extra.GetProperty("held").GetBoolean() && extra.GetProperty("remainingSeconds").GetInt32() == 4 &&
-        host.LastAcquiredGen == shortGen, "extend adds time to the existing lease");
+        host.LastAcquiredGen == shortGen && host.CurrentTask is ("短任务助手", defaultIntent),
+        "extend adds time and preserves the task from streaming try_acquire");
     var choosing = Intervene("keyboard");
     var beforeExpiry = backend.Last;
     var waiting = gate.ExecuteAsync(backend, new TypeText("never run"), leaseId, default);
@@ -505,7 +568,7 @@ await using (var api = new Server(settings, backend, gate))
         "expiry returns to idle without user takeover");
     await Conflict(OwnerGet("/v1/user32/windows"), "lease_expired", "expired GUI request");
     await Conflict(OwnerPost(extendPath, new { seconds = 1 }), "lease_expired", "expired extension");
-    await Conflict(OwnerPost(acquirePath, new { intent = "stale", seconds = 1 }), "lease_expired", "expired refresh");
+    await Conflict(OwnerPost(acquirePath, new { name = "Other", intent = "stale", seconds = 1 }), "lease_expired", "expired refresh");
     await Conflict(client.GetAsync("/v1/user32/windows"), "foreground_not_held", "unowned GUI request after expiry");
 
     var stale = leaseId;
@@ -576,14 +639,14 @@ await using (var api = new Server(settings, backend, gate))
         host.Updating = abortRefresh.Cancel;
         try
         {
-            await gate.AcquireAsync("检查打印", 60, new ForegroundGate.Watch(), abortRefresh.Token, leaseId);
+            await gate.AcquireAsync(new("另一助手", "检查打印"), 1, new ForegroundGate.Watch(), abortRefresh.Token, leaseId);
             throw new Exception("canceled banner refresh was committed");
         }
         catch (OperationCanceledException) when (abortRefresh.IsCancellationRequested) { }
         finally { host.Updating = null; }
-        Check((await Expect(OwnerGet("/v1/foreground"), 200, "state after canceled refresh"))!.Value
-            .GetProperty("held").GetBoolean() && host.Intent == "正在检查打印设置",
-            "canceled refresh preserves the hold and restores its banner");
+        var priorStatus = (await Expect(OwnerGet("/v1/foreground"), 200, "state after canceled refresh"))!.Value;
+        Check(priorStatus.GetProperty("owned").GetBoolean() && priorStatus.GetProperty("remainingSeconds").GetInt32() == 60 &&
+            host.CurrentTask == defaultTask, "canceled refresh preserves the lease and restores the agent name and intent");
     }
     backend.ResetWait();
     var wait = OwnerPost("/v1/user32/input/text", new { text = "wait" });
@@ -636,7 +699,7 @@ await using (var api = new Server(settings, backend, gate))
     var third = Intervene("mouse");
     Check(gate.StatusAsync().IsCompletedSuccessfully, "status stays passive during a decision");
     var queued = gate.ExecuteAsync(backend, new TypeText("do not run"), leaseId, default);
-    var refresh = gate.AcquireAsync("不应更新", 60, null, default, leaseId);
+    var refresh = gate.AcquireAsync(new("另一助手", "不应更新"), 60, null, default, leaseId);
     gate.Deny(first, "old answer");
     gate.Continue(second);
     Check(!queued.IsCompleted && !refresh.IsCompleted && !third.IsFinished,
@@ -721,9 +784,9 @@ await using (var api = new Server(settings, backend, gate))
         if (ending == "expiry") clock.Advance(TimeSpan.FromSeconds(60));
         else if (ending == "takeover") gate.Preempt("keyboard");
         else await Expect(OwnerPost(releasePath), 200, "release during POST");
-        await Acquire("reacquire during POST", "新任务");
+        await Acquire("reacquire during POST", "新任务", name: "新助手");
         Check((await reader.ReadLineAsync(limit.Token))?.StartsWith("HTTP/1.1 409 ") == true &&
-            host.Intent == "新任务" && backend.Last is TypeText("drain"),
+            host.CurrentTask is ("新助手", "新任务") && backend.Last is TypeText("drain"),
             $"{ending} ends a pending {path} body read without affecting the next lease");
         await Expect(OwnerPost(releasePath), 200, "release after delayed POST");
     }
@@ -735,12 +798,12 @@ await using (var api = new Server(settings, backend, gate))
     var time = new ManualTimeProvider();
     var banner = new TestForegroundHost();
     var local = new ForegroundGate(banner, time);
-    var first = await local.AcquireAsync("first", 40, null, default);
+    var first = await local.AcquireAsync(new("A", "first"), 40, null, default);
     using var abort = new CancellationTokenSource();
-    var canceled = local.AcquireAsync("canceled", 1, null, abort.Token);
-    var waiting = local.AcquireAsync("second", 10, null, default);
+    var canceled = local.AcquireAsync(new("X", "canceled"), 1, null, abort.Token);
+    var waiting = local.AcquireAsync(new("B", "second"), 10, null, default);
     time.Advance(TimeSpan.FromSeconds(25));
-    Check(!waiting.IsCompleted && !canceled.IsCompleted && banner.Intent == "first",
+    Check(!waiting.IsCompleted && !canceled.IsCompleted && banner.CurrentTask is ("A", "first"),
         "waiting acquisition leaves the current owner in control");
     abort.Cancel();
     try { await canceled.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("canceled acquire succeeded"); }
@@ -753,18 +816,18 @@ await using (var api = new Server(settings, backend, gate))
     await local.ReleaseAsync(first.LeaseId, default);
     var second = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
     Check(second.LeaseId != first.LeaseId && second.RemainingSeconds == 10 &&
-        banner.Intent == "second" && banner.Acquires == 2, "release hands off a fresh lease without counting wait time");
+        banner.CurrentTask is ("B", "second") && banner.Acquires == 2, "release hands off a fresh lease without counting wait time");
 
-    var afterExpiry = local.AcquireAsync("third", 15, null, default);
+    var afterExpiry = local.AcquireAsync(new("C", "third"), 15, null, default);
     Check(!afterExpiry.IsCompleted, "another caller waits for lease expiry");
     time.Advance(TimeSpan.FromSeconds(10));
     var third = await afterExpiry.WaitAsync(TimeSpan.FromSeconds(2));
-    Check(third.LeaseId != second.LeaseId && third.RemainingSeconds == 15 && banner.Intent == "third",
+    Check(third.LeaseId != second.LeaseId && third.RemainingSeconds == 15 && banner.CurrentTask is ("C", "third"),
         "expiry wakes an acquisition with a new lease");
 
     var decision = local.Intervene(banner.LastAcquiredGen, "mouse")!;
-    var takeover = local.AcquireAsync("fourth", 60, null, default);
-    var busy = local.AcquireAsync("try", 60, null, default, tryOnly: true);
+    var takeover = local.AcquireAsync(new("D", "fourth"), 60, null, default);
+    var busy = local.AcquireAsync(new("E", "try"), 60, null, default, tryOnly: true);
     Check(await busy.WaitAsync(TimeSpan.FromSeconds(2)) is (null, 15) && !takeover.IsCompleted,
         "try_acquire returns the current balance immediately during a dialog");
     local.Deny(decision, "stop");
@@ -781,11 +844,11 @@ foreach (var takeover in new[] { false, true })
 {
     var time = new ManualTimeProvider();
     var local = new ForegroundGate(timeProvider: time);
-    var old = await local.AcquireAsync("old", 10, null, default);
+    var old = await local.AcquireAsync(new("A", "old"), 10, null, default);
     var start = local.Capture();
     if (takeover) local.Deny(local.Intervene(start.Current!.Generation, "mouse")!, "stop");
     else time.Advance(TimeSpan.FromSeconds(10));
-    var next = await local.AcquireAsync("new", 20, null, default);
+    var next = await local.AcquireAsync(new("B", "new"), 20, null, default);
     try { local.Extend(old.LeaseId, 5, default, start); throw new Exception("stale extension succeeded"); }
     catch (ApiError e)
     {
@@ -800,7 +863,7 @@ foreach (var takeover in new[] { false, true })
     var time = new ManualTimeProvider();
     var local = new ForegroundGate(timeProvider: time);
     var watch = new ForegroundGate.Watch();
-    var lease = await local.AcquireAsync("long", int.MaxValue, watch, default);
+    var lease = await local.AcquireAsync(new("A", "long"), int.MaxValue, watch, default);
     var firstInterval = TimeSpan.FromDays(50);
     time.Advance(firstInterval);
     Check(!watch.End.Task.IsCompleted && local.RemainingSeconds(lease.LeaseId) == int.MaxValue - firstInterval.TotalSeconds,
@@ -815,7 +878,7 @@ foreach (var takeover in new[] { false, true })
     var time = new ManualTimeProvider();
     var local = new ForegroundGate(timeProvider: time);
     var desktop = new TestDesktop();
-    var lease = await local.AcquireAsync("first", 1, null, default);
+    var lease = await local.AcquireAsync(new("A", "first"), 1, null, default);
     time.Advance(TimeSpan.FromSeconds(1), fire: false);
     try { await local.ExecuteAsync(desktop, new ListWindows(), lease.LeaseId, default); throw new Exception("expired operation ran"); }
     catch (ApiError ex)
@@ -825,12 +888,14 @@ foreach (var takeover in new[] { false, true })
 }
 
 // Local input may arrive inside the synchronous banner update. Until the
-// user decides, the original intent and event stream stay together.
+// user decides, the original agent name, intent and event stream stay together.
 {
     var banner = new TestForegroundHost();
     var local = new ForegroundGate(banner);
     var original = new ForegroundGate.Watch();
-    var leaseId = (await local.AcquireAsync("核对标签", 60, original, default)).LeaseId;
+    var firstTask = new ForegroundTask("标签助手", "核对标签");
+    var nextTask = new ForegroundTask("打印助手", "检查打印机");
+    var leaseId = (await local.AcquireAsync(firstTask, 60, original, default)).LeaseId;
     ForegroundGate.Intervention? choice = null;
     void InterruptRefresh()
     {
@@ -840,9 +905,9 @@ foreach (var takeover in new[] { false, true })
     }
     var next = new ForegroundGate.Watch();
     banner.Updating = InterruptRefresh;
-    var refresh = local.AcquireAsync("检查打印机", 60, next, default, leaseId);
+    var refresh = local.AcquireAsync(nextTask, 60, next, default, leaseId);
     Check(!refresh.IsCompleted && !original.End.Task.IsCompleted && choice!.Ready.IsCompletedSuccessfully &&
-        banner.Intent == "核对标签", "a decision during refresh keeps the original banner and stream");
+        banner.CurrentTask == firstTask, "a decision during refresh keeps the original banner and stream");
     local.Deny(choice!, "我来处理");
     try { await refresh.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("denied refresh succeeded"); }
     catch (ApiError ex)
@@ -860,7 +925,7 @@ foreach (var takeover in new[] { false, true })
         installing = local.StatusAsync();
         abort.Cancel();
     };
-    try { await local.AcquireAsync("检查打印机", 60, next, abort.Token); throw new Exception("canceled acquire succeeded"); }
+    try { await local.AcquireAsync(nextTask, 60, next, abort.Token); throw new Exception("canceled acquire succeeded"); }
     catch (OperationCanceledException) when (abort.IsCancellationRequested) { }
     banner.Activating = null;
     var status = JsonSerializer.SerializeToElement(await installing!);
@@ -874,17 +939,18 @@ foreach (var takeover in new[] { false, true })
     }
 
     original = new ForegroundGate.Watch();
-    leaseId = (await local.AcquireAsync("核对标签", 60, original, default)).LeaseId;
+    leaseId = (await local.AcquireAsync(firstTask, 60, original, default)).LeaseId;
     banner.Updating = InterruptRefresh;
-    refresh = local.AcquireAsync("检查打印机", 60, next, default, leaseId);
+    refresh = local.AcquireAsync(nextTask, 60, next, default, leaseId);
     local.Continue(choice!);
     await refresh.WaitAsync(TimeSpan.FromSeconds(2));
     Check((await original.End.Task.WaitAsync(TimeSpan.FromSeconds(2))).Event == "replaced" &&
-        banner.Intent == "检查打印机" && !next.End.Task.IsCompleted, "Continue completes the requested refresh");
+        banner.CurrentTask == nextTask && !next.End.Task.IsCompleted, "Continue completes the requested refresh");
 
     using var pause = new CancellationTokenSource();
     banner.Updating = InterruptRefresh;
-    var abandoned = local.AcquireAsync("已取消", 60, new ForegroundGate.Watch(), pause.Token, leaseId);
+    var abandoned = local.AcquireAsync(new("另一助手", "已取消"), 60, new ForegroundGate.Watch(), pause.Token, leaseId);
+    Check(banner.CurrentTask == nextTask, "rollback restores the most recently committed agent name and intent");
     pause.Cancel();
     local.Reset();
     try { await abandoned.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("refresh survived pause"); }
@@ -900,7 +966,7 @@ foreach (var takeover in new[] { false, true })
     var time = new ManualTimeProvider();
     var local = new ForegroundGate(banner, time);
     var watch = new ForegroundGate.Watch();
-    var leaseId = (await local.AcquireAsync("检查", 60, watch, default)).LeaseId;
+    var leaseId = (await local.AcquireAsync(new("助手", "检查"), 60, watch, default)).LeaseId;
     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     using var finish = new ManualResetEventSlim();
     banner.Updating = () =>
@@ -908,9 +974,9 @@ foreach (var takeover in new[] { false, true })
         entered.SetResult();
         if (!finish.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
     };
-    var refresh = Task.Run(() => local.AcquireAsync("更新", 60, null, default, leaseId));
+    var refresh = Task.Run(() => local.AcquireAsync(new("另一助手", "更新"), 60, null, default, leaseId));
     await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
-    var queued = local.AcquireAsync("过期", 60, null, default, leaseId);
+    var queued = local.AcquireAsync(new("另一助手", "过期"), 60, null, default, leaseId);
     var desktop = new TestDesktop();
     var action = local.ExecuteAsync(desktop, new TypeText("stale"), leaseId, default);
     try
@@ -919,13 +985,13 @@ foreach (var takeover in new[] { false, true })
         time.Advance(TimeSpan.FromMilliseconds(1500));
         foreach (var id in new[] { null, leaseId })
         {
-            var busy = await local.AcquireAsync("try", 5, null, default, id, tryOnly: true)
+            var busy = await local.AcquireAsync(new("A", "try"), 5, null, default, id, tryOnly: true)
                 .WaitAsync(TimeSpan.FromSeconds(2));
             Check(busy is (null, 59), "try_acquire reports the active balance during a banner update");
         }
         try
         {
-            await local.AcquireAsync("stale", 5, null, default, "wrong", tryOnly: true)
+            await local.AcquireAsync(new("B", "stale"), 5, null, default, "wrong", tryOnly: true)
                 .WaitAsync(TimeSpan.FromSeconds(2));
             throw new Exception("stale try_acquire returned busy");
         }
@@ -954,12 +1020,12 @@ foreach (var takeover in new[] { false, true })
 {
     var desktop = new TestDesktop();
     var local = new ForegroundGate();
-    var leaseId = (await local.AcquireAsync("检查", 60, null, default)).LeaseId;
+    var leaseId = (await local.AcquireAsync(new("助手", "检查"), 60, null, default)).LeaseId;
     var old = local.ExecuteAsync(desktop, new TypeText("drain"), leaseId, default);
     await desktop.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
     if (takeover) local.Preempt("mouse");
     else await local.ReleaseAsync(leaseId, default);
-    leaseId = (await local.AcquireAsync("重新检查", 60, null, default)).LeaseId;
+    leaseId = (await local.AcquireAsync(new("另一助手", "重新检查"), 60, null, default)).LeaseId;
     try { await old.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("ended operation succeeded"); }
     catch (ApiError ex)
     {
@@ -987,7 +1053,7 @@ foreach (var takeover in new[] { false, true })
 {
     var desktop = new TestDesktop();
     var local = new ForegroundGate();
-    var leaseId = (await local.AcquireAsync("检查", 60, null, default)).LeaseId;
+    var leaseId = (await local.AcquireAsync(new("助手", "检查"), 60, null, default)).LeaseId;
     ForegroundGate.Intervention? first = null;
     desktop.BeforeSuccess = () =>
     {
@@ -1020,7 +1086,7 @@ foreach (var takeover in new[] { false, true })
     var desktop = new TestDesktop();
     var local = new ForegroundGate();
     var watch = new ForegroundGate.Watch();
-    var leaseId = (await local.AcquireAsync("检查", 60, watch, default)).LeaseId;
+    var leaseId = (await local.AcquireAsync(new("助手", "检查"), 60, watch, default)).LeaseId;
     using var abort = new CancellationTokenSource();
     var result = local.ExecuteAsync(desktop, new TypeText("wait"), leaseId, abort.Token);
     var decision = local.Intervene(1, "keyboard")!;
@@ -1155,22 +1221,22 @@ sealed class TestForegroundHost : IForegroundHost
 {
     public int Acquires, Releases;
     public long LastAcquiredGen, LastReleasedGen;
-    public string? Intent;
+    public ForegroundTask? CurrentTask;
     public Action? Activating, Updating;
     public TaskCompletionSource? Released;
-    public void OnAcquired(long generation, string intent)
+    public void OnAcquired(long generation, ForegroundTask task)
     {
         if (generation <= LastAcquiredGen) throw new Exception("foreground generation did not advance");
         Acquires++;
         LastAcquiredGen = generation;
-        Intent = intent;
+        CurrentTask = task;
         Activating?.Invoke();
     }
-    public void OnIntentChanged(long generation, string intent)
+    public void OnTaskChanged(long generation, ForegroundTask task)
     {
         if (generation != LastAcquiredGen) throw new Exception("bad foreground generation");
         Updating?.Invoke();
-        Intent = intent;
+        CurrentTask = task;
     }
     public void OnReleased(long generation) { Releases++; LastReleasedGen = generation; Released?.TrySetResult(); }
 }

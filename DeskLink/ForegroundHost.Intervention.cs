@@ -55,9 +55,9 @@ internal sealed partial class ForegroundHost
                 if (decision.IsFinished) return;
                 await Input.WaitForDrainAsync(deadline.Token);
             }
-            if (decision.IsFinished || !WindowManager.GetCursorPos(out var cursor)) return;
+            if (decision.IsFinished || currentTask == null || !WindowManager.GetCursorPos(out var cursor)) return;
             // Prepare the dialog before replacing the banners with shades.
-            form = new InterventionDialog(currentIntent);
+            form = new InterventionDialog(currentTask.Intent);
             SetWindowDisplayAffinity(form.Handle, WdaExcludeFromCapture);
             if (decision.IsFinished) return;
             foreach (var banner in overlays) banner.SetPaused(true);
@@ -118,9 +118,10 @@ internal sealed partial class ForegroundHost
 
     private void ShowBanners(bool restoring)
     {
+        if (currentTask == null) return;
         foreach (var banner in overlays)
         {
-            banner.SetIntent(currentIntent, restoring);
+            banner.SetTask(currentTask, restoring);
             banner.SetPaused(false);
         }
     }

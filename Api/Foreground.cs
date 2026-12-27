@@ -1,9 +1,14 @@
+using System.Globalization;
+
 namespace DeskLink.Api;
+
+// Client-supplied display text. Only the lease ID confers ownership.
+public sealed record ForegroundTask(string Name, string Intent);
 
 public interface IForegroundHost
 {
-    void OnAcquired(long generation, string intent);
-    void OnIntentChanged(long generation, string intent);
+    void OnAcquired(long generation, ForegroundTask task);
+    void OnTaskChanged(long generation, ForegroundTask task);
     // Post teardown without waiting for the UI thread. Called under the gate lock.
     void OnReleased(long generation);
 }
@@ -20,7 +25,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         internal TimeSpan Duration = TimeSpan.FromSeconds(seconds);
         internal ITimer? Timer;
         internal bool Expired;
-        internal string? Intent;
+        internal ForegroundTask? Banner;
         internal bool UpdatingBanner;
         internal Intervention? Pending;
         internal Takeover? EndedBy;
@@ -47,6 +52,9 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         public bool IsFinished => Done.Task.IsCompleted;
     }
 
+    // Capture the tray user's full display language before resource fallback,
+    // independently of the HTTP request thread and the client's Accept-Language.
+    private readonly string language = CultureInfo.CurrentUICulture.Name is { Length: > 0 } tag ? tag : "und";
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
     private readonly Lock sync = new();
     private readonly SemaphoreSlim transition = new(1, 1);
@@ -81,7 +89,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
     private TimeSpan RemainingLocked(long? now = null)
     {
         if (held is not { } current) return TimeSpan.Zero;
-        if (current.Intent == null) return current.Duration; // installing hooks
+        if (current.Banner == null) return current.Duration; // installing hooks
         var left = current.Duration - clock.GetElapsedTime(current.Started, now ?? clock.GetTimestamp());
         if (left > TimeSpan.Zero) return left;
         current.Expired = true;
@@ -133,9 +141,10 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         lock (sync)
         {
             var left = RemainingLocked();
-            bool active = held?.Intent != null;
+            bool active = held?.Banner != null;
             return Task.FromResult<object>(new
             {
+                language,
                 held = active, owned = active && held!.LeaseId == leaseId,
                 remainingSeconds = active ? Seconds(left) : 0,
                 preempted = preemptReason != null, reason = preemptReason
@@ -158,7 +167,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
             if (preemptReason != null) throw Preempted(new(preemptReason));
             throw ApiError.Conflict("Call POST /v1/foreground/acquire first.", "foreground_not_held");
         }
-        if (held.LeaseId != leaseId || held.Intent == null || (start.HasValue && start.Value.Current != held))
+        if (held.LeaseId != leaseId || held.Banner == null || (start.HasValue && start.Value.Current != held))
             throw InvalidLease();
         return held;
     }
@@ -215,7 +224,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         End(new(decision.Input, string.IsNullOrWhiteSpace(comment) ? null : comment.Trim()), decision: decision);
 
     internal async Task<(string? LeaseId, int RemainingSeconds)> AcquireAsync(
-        string intent, int seconds, Watch? watch, CancellationToken cancel,
+        ForegroundTask task, int seconds, Watch? watch, CancellationToken cancel,
         string? leaseId = null, bool tryOnly = false, Snapshot? start = null)
     {
         ValidateSeconds(seconds);
@@ -243,7 +252,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
                 }
                 if (wait == null)
                 {
-                    wait = CommitBanner(current, activate, intent, seconds, watch, cancel);
+                    wait = CommitBanner(current, activate, task, seconds, watch, cancel);
                     if (wait == null) return (current.LeaseId, seconds);
                     if (tryOnly) return (null, RemainingSeconds(current.LeaseId));
                 }
@@ -256,14 +265,14 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
     }
 
     // The synchronous UI callbacks can trigger an intervention. Roll back an
-    // interrupted refresh before the dialog can open with the previous intent.
-    private Task? CommitBanner(Hold current, bool activate, string intent, int seconds, Watch? watch, CancellationToken cancel)
+    // interrupted refresh before the dialog opens, restoring both name and intent.
+    private Task? CommitBanner(Hold current, bool activate, ForegroundTask task, int seconds, Watch? watch, CancellationToken cancel)
     {
         Intervention? interrupted;
         try
         {
-            if (activate) host?.OnAcquired(current.Generation, intent);
-            else host?.OnIntentChanged(current.Generation, intent);
+            if (activate) host?.OnAcquired(current.Generation, task);
+            else host?.OnTaskChanged(current.Generation, task);
             lock (sync)
             {
                 RemainingLocked();
@@ -274,7 +283,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
                     SetDuration(current, clock.GetTimestamp(), TimeSpan.FromSeconds(seconds));
                     preemptReason = null;
                     lastExpired = null;
-                    current.Intent = intent;
+                    current.Banner = task;
                     current.Listener?.End.TrySetResult(("replaced", null));
                     if (watch != null) watch.Generation = current.Generation;
                     current.Listener = watch;
@@ -282,7 +291,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
                 }
             }
             if (activate) End();
-            else host?.OnIntentChanged(current.Generation, current.Intent!);
+            else host?.OnTaskChanged(current.Generation, current.Banner!);
         }
         catch
         {

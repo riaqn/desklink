@@ -37,10 +37,11 @@ function Wait-DeskLinkWindow([scriptblock]$Match) {
 }
 
 $fg = Read-DeskLink 'foreground'
-if ($null -eq $fg.held -or $fg.owned -ne $false -or $null -eq $fg.remainingSeconds -or $fg.leaseId) {
+if ([string]::IsNullOrWhiteSpace($fg.language) -or $null -eq $fg.held -or
+    $fg.owned -ne $false -or $null -eq $fg.remainingSeconds -or $fg.leaseId) {
     throw 'Unexpected passive foreground response'
 }
-Write-Host 'PASS authentication and foreground status'
+Write-Host "PASS authentication and foreground status (Windows display language $($fg.language))"
 
 try {
     $ps = Send-DeskLink 'powershell' @{command='$PSVersionTable.PSVersion.ToString(2)'}
@@ -56,7 +57,7 @@ catch {
 
 $fixture = $null
 try {
-    $lease = Send-DeskLink 'foreground/try_acquire' @{intent='Testing desktop capture'; seconds=60}
+    $lease = Send-DeskLink 'foreground/try_acquire' @{name='DeskLink test'; intent='Testing desktop capture'; seconds=60}
     if (-not $lease.held) { throw "Desktop busy ($($lease.remainingSeconds) seconds remaining)" }
     if (-not $lease.leaseId) { throw 'Missing lease ID' }
     $headers['X-DeskLink-Lease'] = $lease.leaseId
@@ -64,7 +65,7 @@ try {
         throw 'Invalid lease duration'
     }
     # A second client with the same Bearer token has no right to refresh the current lease.
-    $busy = Send-DeskLink 'foreground/try_acquire' @{intent='Checking contention'; seconds=5} -RequestHeaders @{Authorization=$headers.Authorization}
+    $busy = Send-DeskLink 'foreground/try_acquire' @{name='Second client'; intent='Checking contention'; seconds=5} -RequestHeaders @{Authorization=$headers.Authorization}
     if ($busy.held -and $busy.leaseId) { $headers['X-DeskLink-Lease'] = $busy.leaseId }
     if ($busy.held -ne $false -or $busy.leaseId -or $busy.remainingSeconds -le 0) { throw 'Expected busy lease' }
     $extended = Send-DeskLink 'foreground/extend' @{seconds=30}
@@ -103,7 +104,7 @@ try {
     $pngSeconds = @($image.Headers['X-DeskLink-Remaining-Seconds'])[0]
     if ([int]$pngSeconds -le 0) { throw 'Missing lease time on PNG' }
     Write-Host 'PASS Windows Graphics Capture with cursor=false and remaining time header'
-    $refresh = Send-DeskLink 'foreground/acquire' @{intent='Testing UI Automation'; seconds=60}
+    $refresh = Send-DeskLink 'foreground/acquire' @{name='DeskLink test'; intent='Testing UI Automation'; seconds=60}
     if (-not $refresh.held -or $refresh.leaseId -cne $lease.leaseId -or $refresh.grantedSeconds -ne 60 -or
         $refresh.remainingSeconds -le 0 -or $refresh.remainingSeconds -gt 60) { throw 'Lease refresh failed' }
     $root = (Read-DeskLink "uia/tree?window=$id").root

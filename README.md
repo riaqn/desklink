@@ -1,8 +1,10 @@
 # DeskLink for Windows 11
 
-Run DeskLink on the PC you want to control. Configure a compatible agent or script with the app's URL and token to let it operate your desktop over HTTP. A banner shows the task it requested and the time left. You can take back control or pause access at any time.
+Run DeskLink on the PC you want to control. Configure a compatible agent or script with the app's URL and token to let it operate your desktop over HTTP. A banner shows the agent's name, its current task and the time left. You can take back control or pause access at any time.
 
 [中文使用说明](使用说明.md) · [Take back control](#take-back-control) · [Write a client](#write-a-client) · [HTTP API](#http-api) · [Build from source](#build-from-source)
+
+**Using the [v2.0.0 download](https://github.com/riaqn/desklink/blob/v2.0.0/README.md)?** Follow the guide and schema in that ZIP. The current source requires an agent name on both acquisition endpoints. Version 2.0.0 rejects that field.
 
 ## Set up this PC
 
@@ -20,7 +22,7 @@ DeskLink follows your Windows display language. Chinese locales use Simplified C
 
 ## Take back control
 
-While a client controls the desktop, each monitor shows the task and the time left, for example `AI is using this PC · Check printer settings · 5m 30s left`. The countdown continues while you decide.
+While a client controls the desktop, each monitor shows a banner such as `Atlas is using this PC · Check printer settings · 5m 30s left`. The client supplies the name and task. DeskLink does not verify the name. The countdown continues while you decide.
 
 Move the mouse, click, scroll or press a key. DeskLink intercepts that input and pauses new desktop operations. It allows up to four seconds for an operation and its submitted input to finish. If they are still pending, you regain control directly. Otherwise a dialog shows the current task.
 
@@ -55,7 +57,9 @@ try {
 }
 ```
 
-An idle PC reports `held: false` and `remainingSeconds: 0`. A busy PC reports `held: true`. If you cannot connect, check **Listening** and the address. HTTP 401 means the token is missing or invalid. HTTP 503 can mean access is paused or Settings is open. Use a non-browser client. DeskLink rejects requests with `Origin` or `Sec-Fetch-Site` headers with HTTP 403.
+An idle PC reports `held: false` and `remainingSeconds: 0`. A busy PC reports `held: true`.
+
+If you cannot connect, check **Listening** and the address. HTTP 401 means the token is missing or invalid. HTTP 503 can mean access is paused or Settings is open. Use a non-browser client. DeskLink rejects requests with `Origin` or `Sec-Fetch-Site` headers with HTTP 403.
 
 For a live desktop test, bind to `127.0.0.1` and run `.\Tests\Test-DeskLink.ps1` in Windows PowerShell. It prompts for the token, tests PowerShell if enabled, acquires a lease and uses a temporary window to test capture and UI Automation. The script releases the lease and closes the window. Use `-Port` for a custom port and `-TimeoutSeconds` for an optional per-request deadline.
 
@@ -63,9 +67,11 @@ For a live desktop test, bind to `127.0.0.1` and run `.\Tests\Test-DeskLink.ps1`
 
 Send `Authorization: Bearer <token>` on **every** request. For JSON bodies, use `Content-Type: application/json`. One client at a time can hold a foreground lease. Every `user32`, `uia` and `wgc` request requires `X-DeskLink-Lease: <leaseId>`, including reads and screenshots.
 
+Use `GET /v1/foreground` without a lease to read `language` before writing the banner text. This is the Windows user's display language at DeskLink startup. For example, a French PC reports `"language":"fr-FR"` even when DeskLink displays English. The tag preserves region and script subtags, ignores the client's `Accept-Language`, and is `und` if unknown. The v2.0.0 release omits this field.
+
 ### Acquire, use and release
 
-1. Send `POST /v1/foreground/try_acquire` with `{"intent":"Check printer settings","seconds":60}` and no lease header. Keep the intent to one nonblank line of at most 120 Unicode code points. It appears on every monitor, so omit private details.
+1. Send `POST /v1/foreground/try_acquire` with `{"name":"Atlas","intent":"Check printer settings","seconds":60}` and no lease header. Both `name` and `intent` are required on every acquisition and refresh. Each must be one nonblank line of at most 120 Unicode code points. Both appear on every monitor, so omit private details.
 2. Check `held` even on HTTP 200. A busy response such as `{"held":false,"remainingSeconds":42}` gives the current balance. Stop or decide when to retry. A grant looks like `{"held":true,"leaseId":"<id>","grantedSeconds":60,"remainingSeconds":60}`.
 3. Add the lease header with the returned ID. Start with `GET /v1/user32/displays`. Run desktop operations one at a time. Read `X-DeskLink-Remaining-Seconds` on GUI responses, including PNGs and errors. JSON responses also include `remainingSeconds`.
 4. Release promptly in a `finally` block. Send `POST /v1/foreground/release` with the lease header and no body. It returns `{"held":false,"remainingSeconds":0}`, dismisses any dialog and cancels pending GUI work. Retrying release while idle preserves any takeover status.
@@ -75,7 +81,7 @@ Send `Authorization: Bearer <token>` on **every** request. For JSON bodies, use 
 - **Wait for control** with `POST /v1/foreground/acquire` and the same JSON. It waits for release or expiry. A local takeover fails waiting acquisitions. A held key or mouse button can block either acquisition method with HTTP 409.
 - **Skip the wait** with `try_acquire`. Network latency and setup still take time. The server can report busy during a transition or if you try to refresh while the user is deciding.
 - **Add time** with `POST /v1/foreground/extend`, the lease header and `{"seconds":30}`. The reply gives the new balance, for example `{"held":true,"remainingSeconds":75}`. The task and event stream stay unchanged.
-- **Change the task or reset the timer** by acquiring again with the current lease header, intent and duration. Success keeps the ID and replaces any previous stream. A stale ID cannot start a new lease.
+- **Change the banner or reset the timer** by acquiring again with the current lease header and all three fields (`name`, `intent`, `seconds`). Success keeps the ID and replaces any previous stream. A stale ID cannot start a new lease.
 
 The clock starts at grant, uses monotonic time and runs through the dialog. DeskLink rounds remaining time up to whole seconds. Supply `seconds` as a positive integer up to 2,147,483,647. Extensions cap the total balance at that limit.
 
@@ -108,7 +114,7 @@ All routes share one listener. See the [OpenAPI 3.1 schema](Api/openapi.json) fo
 | Method and path | Lease header | Purpose |
 |---|---|---|
 | `GET /v1/openapi.json` | No | Get the embedded schema |
-| `GET /v1/foreground` | Optional | Check availability and ownership |
+| `GET /v1/foreground` | Optional | Read the PC's display language and check availability and ownership |
 | `POST /v1/foreground/acquire` | Refresh only | Wait for control or reset the lease |
 | `POST /v1/foreground/try_acquire` | Refresh only | Acquire or report contention |
 | `POST /v1/foreground/extend` | Yes | Add time |

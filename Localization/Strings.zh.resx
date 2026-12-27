@@ -122,8 +122,8 @@
     <value>1 秒后继续操作</value>
   </data>
   <data name="TaskBanner" xml:space="preserve">
-    <value>AI 助手正在操作电脑：{0} · 还需 {1}</value>
-    <comment>{0} = client-supplied task, {1} = remaining lease time</comment>
+    <value>{0} 正在操作电脑：{1} · 还需 {2}</value>
+    <comment>{0} = agent name, {1} = task, {2} = remaining lease time</comment>
   </data>
   <data name="RedundantTaskPrefix" xml:space="preserve">
     <value>正在</value>

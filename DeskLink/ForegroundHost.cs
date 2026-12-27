@@ -54,7 +54,7 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
     private System.Windows.Forms.Timer? countdown;
     private Control? marshal;
     private ForegroundGate? gate;
-    private string currentIntent = "";
+    private ForegroundTask? currentTask;
     private nint mouseHook;
     private nint keyHook;
     private DialogEscape escape = new();
@@ -100,16 +100,16 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
     private Control Guard => !disposed && marshal is { IsHandleCreated: true } target
         ? target : throw ApiError.Conflict("The foreground guard is unavailable.");
 
-    public void OnAcquired(long gen, string intent) =>
-        Guard.Invoke(() => ActivateOnUiThread(gen, intent));
+    public void OnAcquired(long gen, ForegroundTask task) =>
+        Guard.Invoke(() => ActivateOnUiThread(gen, task));
 
-    public void OnIntentChanged(long gen, string intent)
+    public void OnTaskChanged(long gen, ForegroundTask task)
     {
         Guard.Invoke(() =>
         {
-            if (gen != generation) return;
-            currentIntent = intent;
-            foreach (var overlay in overlays) overlay.SetIntent(intent);
+            if (gen != generation || currentTask == null) return;
+            currentTask = task;
+            foreach (var overlay in overlays) overlay.SetTask(task);
         });
     }
 
@@ -121,18 +121,18 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
         catch (InvalidOperationException) { }
     }
 
-    private void ActivateOnUiThread(long gen, string intent)
+    private void ActivateOnUiThread(long gen, ForegroundTask task)
     {
         if (gen <= generation) return;
         generation = gen;
         TeardownOnUiThread();
-        currentIntent = intent;
+        currentTask = task;
         Input.StartHold();
         escape = new();
-        // Show the intent only after all hooks are listening.
+        // Show the banner only after all hooks are listening.
         var seconds = gate!.BannerSeconds(gen);
         foreach (var screen in Screen.AllScreens)
-            overlays.Add(new OverlayForm(screen.Bounds, intent, seconds));
+            overlays.Add(new OverlayForm(screen.Bounds, task, seconds));
         foreach (var form in overlays) _ = form.Handle;
         var module = GetModuleHandle(null);
         mouseHook = SetWindowsHookEx(WhMouseLl, mouseProc, module, 0);
@@ -173,6 +173,7 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
 
     private void TeardownOnUiThread()
     {
+        currentTask = null;
         countdown?.Dispose();
         countdown = null;
         if (mouseHook != 0) { UnhookWindowsHookEx(mouseHook); mouseHook = 0; }
@@ -323,12 +324,13 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             BackColor = Color.FromArgb(52, 16, 20)
         };
 
-        private string intent = "";
+        private ForegroundTask banner;
         private bool restoring;
         private int remaining;
 
-        public OverlayForm(Rectangle screenBounds, string intent, int seconds) : base(screenBounds)
+        public OverlayForm(Rectangle screenBounds, ForegroundTask banner, int seconds) : base(screenBounds)
         {
+            this.banner = banner;
             remaining = seconds;
             BackColor = Color.FromArgb(239, 68, 68);
             SetPaused(false);
@@ -340,16 +342,16 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             Controls.Add(task);
             SizeChanged += (_, _) => CenterBanner();
             PositionForCurrentDpi();
-            SetIntent(intent);
+            RenderText();
         }
 
         // Showing a hidden WinForms window can raise a foreground event even
         // with WS_EX_NOACTIVATE. Keep this click-through window in place.
         public void SetPaused(bool paused) => Opacity = paused ? 0 : 0.92;
 
-        public void SetIntent(string intent, bool restoring = false)
+        public void SetTask(ForegroundTask banner, bool restoring = false)
         {
-            this.intent = intent;
+            this.banner = banner;
             this.restoring = restoring;
             RenderText();
         }
@@ -361,7 +363,7 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             RenderText();
         }
 
-        private void RenderText() => task.Text = BannerText.Format(intent, remaining, restoring);
+        private void RenderText() => task.Text = BannerText.Format(banner, remaining, restoring);
 
         protected override void PositionForCurrentDpi()
         {

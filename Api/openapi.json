@@ -35,8 +35,8 @@
       "get": {
         "tags": ["foreground"],
         "operationId": "foregroundStatus",
-        "summary": "Check authentication, availability and global lease state.",
-        "description": "Passive check that never returns the lease ID. Supply the optional lease header to check ownership.",
+        "summary": "Check the PC's display language, availability and lease state.",
+        "description": "Passive check that never returns the lease ID. No lease is needed to read the language. Supply the optional lease header to check ownership.",
         "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
         "responses": {
           "200": {
@@ -46,13 +46,18 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "language": {
+                      "type": "string", "minLength": 1,
+                      "description": "Windows display language of the user running DeskLink at startup, before translation fallback. The language tag preserves regional and script subtags. An unknown language is reported as und.",
+                      "examples": ["fr-FR", "zh-TW", "en-US"]
+                    },
                     "held": { "type": "boolean" },
                     "owned": { "type": "boolean", "description": "True only if the supplied lease ID matches the active lease." },
                     "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
                     "preempted": { "type": "boolean" },
                     "reason": { "type": ["string", "null"], "enum": ["mouse", "keyboard", null] }
                   },
-                  "required": ["held", "owned", "remainingSeconds", "preempted", "reason"]
+                  "required": ["language", "held", "owned", "remainingSeconds", "preempted", "reason"]
                 }
               }
             }
@@ -619,8 +624,12 @@
             "schema": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["intent", "seconds"],
+              "required": ["name", "intent", "seconds"],
               "properties": {
+                "name": {
+                  "type": "string", "minLength": 1, "maxLength": 120,
+                  "description": "Agent display name for the banner on every monitor. Supply one nonblank line on each acquisition or refresh. The name is client-supplied and does not identify the lease owner."
+                },
                 "intent": {
                   "type": "string", "minLength": 1, "maxLength": 120,
                   "description": "One nonblank line describing the task. Shown with the remaining seconds on every monitor."
@@ -628,7 +637,7 @@
                 "seconds": { "$ref": "#/components/schemas/Seconds" }
               }
             },
-            "example": { "intent": "Check printer settings", "seconds": 60 }
+            "example": { "name": "Atlas", "intent": "Check printer settings", "seconds": 60 }
           }
         }
       },

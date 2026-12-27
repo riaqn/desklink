@@ -122,8 +122,8 @@
     <value>Resuming in 1 second</value>
   </data>
   <data name="TaskBanner" xml:space="preserve">
-    <value>AI is using this PC · {0} · {1} left</value>
-    <comment>{0} = client-supplied task, {1} = remaining lease time</comment>
+    <value>{0} is using this PC · {1} · {2} left</value>
+    <comment>{0} = agent name, {1} = task, {2} = remaining lease time</comment>
   </data>
   <data name="RedundantTaskPrefix" xml:space="preserve">
     <value></value>

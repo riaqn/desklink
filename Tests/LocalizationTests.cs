@@ -29,11 +29,11 @@ internal static class LocalizationTests
                 (3600, "1小时"), (3605, "1小时5秒"), (3720, "1小时2分钟"), (3723, "1小时2分3秒"),
                 (86400, "24小时"), (int.MaxValue, "596523小时14分7秒")
             })
-                check(BannerText.Format("检查打印机", seconds) == $"AI 助手正在操作电脑：检查打印机 · 还需 {time}",
+                check(BannerText.Format(new("Atlas", "检查打印机"), seconds) == $"Atlas 正在操作电脑：检查打印机 · 还需 {time}",
                     $"Chinese countdown {time}");
-            check(BannerText.Format("正在 检查打印机", 330) == "AI 助手正在操作电脑：检查打印机 · 还需 5分30秒",
-                "Chinese banner avoids repeating 正在");
-            check(BannerText.Format("检查打印机", 330, restoring: true) == "1 秒后继续操作",
+            check(BannerText.Format(new("助手甲", "正在 检查打印机"), 330) == "助手甲 正在操作电脑：检查打印机 · 还需 5分30秒",
+                "Chinese banner uses the supplied name and avoids repeating 正在");
+            check(BannerText.Format(new("Atlas", "检查打印机"), 330, restoring: true) == "1 秒后继续操作",
                 "Chinese cooldown is independent of the lease");
             check(Strings.CopyToken == "复制令牌" && Strings.ContinueButton == "让 AI 继续操作",
                 "Chinese tray and interruption dialog");
@@ -49,12 +49,12 @@ internal static class LocalizationTests
                 CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
                 check(Strings.CopyToken == "Copy token" && Strings.ContinueButton == "Let AI continue",
                     $"English UI for '{language}'");
-                check(BannerText.Format("Check printer", 3723) == "AI is using this PC · Check printer · 1h 2m 3s left",
+                check(BannerText.Format(new("Atlas", "Check printer"), 3723) == "Atlas is using this PC · Check printer · 1h 2m 3s left",
                     $"English countdown for '{language}'");
             }
-            check(BannerText.Format("正在检查 {0}", 5) == "AI is using this PC · 正在检查 {0} · 5s left",
-                "English UI preserves the client intent literally");
-            check(BannerText.Format("Check", 120, restoring: true) == "Resuming in 1 second",
+            check(BannerText.Format(new("R&D {2}", "正在检查 {0}"), 5) == "R&D {2} is using this PC · 正在检查 {0} · 5s left",
+                "English UI preserves the name and intent literally");
+            check(BannerText.Format(new("Atlas", "Check"), 120, restoring: true) == "Resuming in 1 second",
                 "English cooldown is independent of the lease");
             check(string.Format(Strings.TrayStatus, Strings.Listening, 47831) == "DeskLink · Listening · Port 47831",
                 "English tray status shows both state and port");
