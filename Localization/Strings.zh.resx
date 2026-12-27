@@ -49,11 +49,33 @@
   <data name="ClipboardBusy" xml:space="preserve">
     <value>无法复制新令牌，请重试。</value>
   </data>
+  <data name="StartAtSignIn" xml:space="preserve">
+    <value>登录时自动启动 DeskLink</value>
+  </data>
+  <data name="StartupUnavailable" xml:space="preserve">
+    <value>无法读取 Windows 启动设置</value>
+  </data>
+  <data name="StartupFailed" xml:space="preserve">
+    <value>无法更改启动设置。{0}</value>
+    <comment>{0} = 错误详情</comment>
+  </data>
+  <data name="StartupConflict" xml:space="preserve">
+    <value>已有其他启动命令使用 DeskLink 这个名称。</value>
+  </data>
+  <data name="StartupPathTooLong" xml:space="preserve">
+    <value>请将 DeskLink 移到路径较短的文件夹后重试。</value>
+  </data>
+  <data name="StartupDisabledByWindows" xml:space="preserve">
+    <value>请在 Windows「设置」→「应用」→「启动」中启用 DeskLink。</value>
+  </data>
   <data name="EnableShell" xml:space="preserve">
     <value>启用 PowerShell 和文件传输</value>
   </data>
   <data name="ShellWarning" xml:space="preserve">
     <value>启用后，持有令牌的人可以当前 Windows 用户的身份执行任意 PowerShell 命令，并读写文件。</value>
+  </data>
+  <data name="Apply" xml:space="preserve">
+    <value>应用</value>
   </data>
   <data name="RestartToApply" xml:space="preserve">
     <value>重启并应用更改</value>

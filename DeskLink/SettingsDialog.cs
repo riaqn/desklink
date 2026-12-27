@@ -9,8 +9,9 @@ internal sealed class SettingsDialog : Form
     private readonly NumericUpDown port = new() { Minimum = 1, Maximum = 65535, Width = 112 };
     private readonly CheckBox shell = new() { Text = Strings.EnableShell, AutoSize = true, MaximumSize = new Size(452, 0) };
     internal Settings? Result { get; private set; }
+    internal bool? StartupChange { get; private set; }
 
-    public SettingsDialog(Settings current, Icon icon)
+    public SettingsDialog(Settings current, Icon icon, StartupRegistration startup)
     {
         var edit = new SettingsEdit(current);
         Text = Strings.SettingsTitle;
@@ -60,20 +61,34 @@ internal sealed class SettingsDialog : Form
         tokenRow.Controls.Add(regenerate);
         Add(tokenRow);
 
+        var startAtSignIn = new CheckBox { Text = Strings.StartAtSignIn, AutoSize = true, MaximumSize = new Size(452, 0) };
+        try { startAtSignIn.Checked = startup.IsEnabled(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            startAtSignIn.Enabled = false;
+            startAtSignIn.Text = Strings.StartupUnavailable;
+        }
+        var originalStartup = startAtSignIn.Checked;
+        Add(startAtSignIn);
+
         shell.Checked = current.AllowShell;
         Add(shell);
         Add(new Label { Text = Strings.ShellWarning, AutoSize = true, MaximumSize = new Size(452, 0) });
         var footer = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true,
             Dock = DockStyle.Fill, Padding = new Padding(0, 10, 0, 0) };
-        var restart = new Button { Text = Strings.RestartToApply, AutoSize = true, Enabled = false };
+        var apply = new Button { Text = Strings.RestartToApply, AutoSize = true, Enabled = false };
         var cancel = new Button { Text = Strings.Cancel, DialogResult = DialogResult.Cancel, AutoSize = true };
         void UpdateChanges(object? sender, EventArgs e)
         {
             // Reading Value here would commit a partially typed port.
-            restart.Enabled = edit.HasChanges(address.Text, port.Text, shell.Checked);
+            var restart = edit.HasChanges(address.Text, port.Text, shell.Checked);
+            var startupChanged = startAtSignIn.Checked != originalStartup;
+            apply.Text = startupChanged && !restart ? Strings.Apply : Strings.RestartToApply;
+            apply.Enabled = restart || startupChanged;
         }
         address.TextChanged += UpdateChanges;
         port.TextChanged += UpdateChanges;
+        startAtSignIn.CheckedChanged += UpdateChanges;
         shell.CheckedChanged += UpdateChanges;
         regenerate.Click += (sender, e) =>
         {
@@ -84,18 +99,20 @@ internal sealed class SettingsDialog : Form
             }
             catch (ExternalException) { MessageBox.Show(this, Strings.ClipboardBusy, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         };
-        restart.Click += (_, _) =>
+        apply.Click += (_, _) =>
         {
             try
             {
-                Result = edit.Build(address.Text, (int)port.Value, shell.Checked);
+                if (edit.HasChanges(address.Text, port.Text, shell.Checked))
+                    Result = edit.Build(address.Text, (int)port.Value, shell.Checked);
+                StartupChange = startAtSignIn.Checked != originalStartup ? startAtSignIn.Checked : null;
                 DialogResult = DialogResult.OK;
             }
             catch (ArgumentException e) { MessageBox.Show(this, UiErrors.Describe(e), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         };
-        footer.Controls.AddRange([cancel, restart]);
+        footer.Controls.AddRange([cancel, apply]);
         Add(footer);
-        AcceptButton = restart;
+        AcceptButton = apply;
         CancelButton = cancel;
     }
 }

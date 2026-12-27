@@ -49,11 +49,33 @@
   <data name="ClipboardBusy" xml:space="preserve">
     <value>Could not copy the new token. Try again.</value>
   </data>
+  <data name="StartAtSignIn" xml:space="preserve">
+    <value>Start DeskLink when I sign in</value>
+  </data>
+  <data name="StartupUnavailable" xml:space="preserve">
+    <value>Could not read the Windows startup setting</value>
+  </data>
+  <data name="StartupFailed" xml:space="preserve">
+    <value>Could not change the startup setting. {0}</value>
+    <comment>{0} = error details</comment>
+  </data>
+  <data name="StartupConflict" xml:space="preserve">
+    <value>A different startup command already uses the name DeskLink.</value>
+  </data>
+  <data name="StartupPathTooLong" xml:space="preserve">
+    <value>Move DeskLink to a shorter path and try again.</value>
+  </data>
+  <data name="StartupDisabledByWindows" xml:space="preserve">
+    <value>Turn on DeskLink in Windows Settings → Apps → Startup.</value>
+  </data>
   <data name="EnableShell" xml:space="preserve">
     <value>Enable PowerShell and file transfer</value>
   </data>
   <data name="ShellWarning" xml:space="preserve">
     <value>When enabled, token holders can run arbitrary PowerShell commands and read or write files as this Windows user.</value>
+  </data>
+  <data name="Apply" xml:space="preserve">
+    <value>Apply</value>
   </data>
   <data name="RestartToApply" xml:space="preserve">
     <value>Restart to apply changes</value>

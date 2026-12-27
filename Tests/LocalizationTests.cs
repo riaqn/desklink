@@ -38,6 +38,8 @@ internal static class LocalizationTests
             check(Strings.SettingsMenu == "设置…" && Strings.Exit == "退出" && Strings.ContinueButton == "让 AI 继续操作",
                 "Chinese tray and interruption dialog");
             CheckTrayTooltip(check, "正在监听", "离线");
+            check(Strings.StartAtSignIn == "登录时自动启动 DeskLink" && Strings.Apply == "应用",
+                "Chinese startup setting and apply button");
             check(Strings.RegenerateAndCopy == "重新生成并复制" && Strings.RestartToApply == "重启并应用更改",
                 "Chinese settings actions");
             CheckValidation(check);
@@ -58,6 +60,8 @@ internal static class LocalizationTests
             check(BannerText.Format(new("Atlas", "Check"), 120, restoring: true) == "Resuming in 1 second",
                 "English cooldown is independent of the lease");
             CheckTrayTooltip(check, "Listening", "Offline");
+            check(Strings.StartAtSignIn == "Start DeskLink when I sign in" && Strings.Apply == "Apply",
+                "English startup setting and apply button");
             check(Strings.RegenerateAndCopy == "Regenerate and copy" && Strings.RestartToApply == "Restart to apply changes",
                 "English settings actions");
             CheckValidation(check);

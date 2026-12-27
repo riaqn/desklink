@@ -27,6 +27,8 @@ On the PC running DeskLink, right-click the monitor icon and open **Settings…*
 
 Existing connections stay active while you edit. **Cancel** discards all changes and keeps the old token valid.
 
+To start DeskLink automatically for your Windows account, check **Start DeskLink when I sign in**. It’s off by default. If this is your only change, choose **Apply**. Clients stay connected.
+
 1. **For initial setup or to replace the token**, choose **Regenerate and copy** next to **Bearer token**. DeskLink copies a new token to the clipboard without displaying it. Skip this step for other changes.
 2. Choose **Restart to apply changes**. The button is available only after a change. Restarting disconnects all clients, ends desktop control and activates any new token.
 3. If you regenerated the token, paste it into each trusted client's connection settings. Otherwise, existing clients keep their token.
@@ -50,4 +52,4 @@ Move the mouse, click, scroll or press a key. DeskLink pauses desktop actions an
 
 After you take over, the assistant can request control again. Background commands and file transfers can continue.
 
-To stop all access until you start DeskLink again, choose **Exit** from the tray menu.
+Choose **Exit** from the tray menu to stop all access. Reopen **DeskLink.exe** to restore access. If automatic startup is on, DeskLink will start again the next time you sign in.

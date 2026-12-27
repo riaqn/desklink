@@ -1,4 +1,5 @@
 using DeskLink.Api;
+using Microsoft.Win32;
 
 namespace DeskLink;
 
@@ -65,8 +66,19 @@ internal sealed class Tray : ApplicationContext
         editing = true;
         try
         {
-            using var dialog = new SettingsDialog(listener.Current, icon);
-            listener.Apply(dialog.ShowDialog() == DialogResult.OK ? dialog.Result : null);
+            var startup = new StartupRegistration(Registry.CurrentUser, Application.ExecutablePath);
+            using var dialog = new SettingsDialog(listener.Current, icon, startup);
+            if (dialog.ShowDialog() != DialogResult.OK) return;
+            listener.Apply(dialog.Result);
+            if (dialog.StartupChange is bool enabled)
+            {
+                try { startup.SetEnabled(enabled); }
+                catch (Exception e)
+                {
+                    MessageBox.Show(string.Format(Strings.StartupFailed, UiErrors.Describe(e)),
+                        "DeskLink", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
         }
         catch (Exception e)
         {

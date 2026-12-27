@@ -29,6 +29,7 @@ async Task<SseItem<string>> Next(IAsyncEnumerator<SseItem<string>> events, strin
 }
 
 LocalizationTests.Run(Check);
+StartupTests.Run(Check);
 
 {
     var original = new Settings("::1", 47831, Settings.GenerateToken());
