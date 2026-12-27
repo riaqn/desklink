@@ -142,7 +142,7 @@ var gate = GateInLanguage("fr-FR");
 await using (var api = new Server(settings, backend, gate))
 {
     await api.StartAsync();
-    using var client = new HttpClient { BaseAddress = new Uri(settings.Url) };
+    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(settings.Url) };
     const string remainingHeader = "X-DeskLink-Remaining-Seconds";
     async Task<JsonElement?> Expect(Task<HttpResponseMessage> call, int code, string label)
     {
@@ -163,11 +163,14 @@ await using (var api = new Server(settings, backend, gate))
             label + " reports zero remaining time");
     }
 
+    await Expect(client.GetAsync("/"), 401, "root requires a bearer token");
     await Expect(client.GetAsync("/v1/foreground"), 401, "no auth");
     await DeniedGui(client.GetAsync("/v1/wgc/screenshot?token=" + secret), 401, "no query auth");
     client.DefaultRequestHeaders.Authorization = new("Bearer", Settings.GenerateToken());
+    await Expect(client.GetAsync("/"), 401, "root rejects wrong token");
     await DeniedGui(client.PostAsJsonAsync("/v1/user32/input/text", new { text = "no" }), 401, "wrong token");
     client.DefaultRequestHeaders.Authorization = new("Bearer", secret);
+    await Expect(client.GetAsync("/"), 503, "root unavailable while paused");
     await Expect(client.GetAsync("/v1/foreground"), 503, "starts paused");
     await DeniedGui(client.GetAsync("/v1/uia/focused"), 503, "paused GUI access");
     api.Resume();
@@ -187,9 +190,16 @@ await using (var api = new Server(settings, backend, gate))
     await Expect(client.PostAsJsonAsync("/v1/pwsh", new { command = "echo hi" }), 404, "removed /v1/pwsh when AllowShell=false");
     await Expect(client.GetAsync("/v1/fs?path=C:\\test.txt"), 403, "fs disabled when AllowShell=false");
 
-    using var spec = await client.GetFromJsonAsync<JsonDocument>("/v1/openapi.json");
-    var paths = spec!.RootElement.GetProperty("paths");
-    Check(paths.EnumerateObject().Count() == 19 &&
+    await Expect(client.GetAsync("/?token=ignored"), 400, "root rejects unexpected query");
+    await Expect(client.PostAsync("/", null), 404, "POST to root does not redirect");
+    using var redirect = await client.GetAsync("/");
+    Check(redirect.StatusCode == HttpStatusCode.TemporaryRedirect && redirect.Headers.CacheControl?.NoStore == true &&
+          redirect.Headers.Location is { IsAbsoluteUri: false, OriginalString: "/v1/openapi.json" },
+          "GET / redirects to the relative OpenAPI path without caching");
+    var spec = (await Expect(client.GetAsync(redirect.Headers.Location), 200, "follow redirect with bearer token"))!.Value;
+    var paths = spec.GetProperty("paths");
+    Check(paths.EnumerateObject().Count() == 20 &&
+          paths.TryGetProperty("/v1/openapi.json", out _) &&
           paths.TryGetProperty("/v1/foreground/acquire", out _) &&
           paths.TryGetProperty("/v1/foreground/try_acquire", out _) &&
           paths.TryGetProperty("/v1/foreground/extend", out _) &&
@@ -199,19 +209,21 @@ await using (var api = new Server(settings, backend, gate))
           paths.TryGetProperty("/v1/powershell", out _) &&
           !paths.TryGetProperty("/v1/cmd", out _) &&
           !paths.TryGetProperty("/v1/pwsh", out _) &&
-          paths.TryGetProperty("/v1/fs", out _), "OpenAPI contract (19 port-grouped paths)");
+          paths.TryGetProperty("/v1/fs", out _), "OpenAPI contract (20 paths)");
+    Check(paths.GetProperty("/").GetProperty("get").GetProperty("responses").GetProperty("307")
+        .GetProperty("headers").TryGetProperty("Location", out _), "OpenAPI documents the root redirect location");
     var statusSchema = paths.GetProperty("/v1/foreground").GetProperty("get").GetProperty("responses")
         .GetProperty("200").GetProperty("content").GetProperty("application/json").GetProperty("schema");
     Check(statusSchema.GetProperty("required").EnumerateArray().Any(p => p.GetString() == "language") &&
         statusSchema.GetProperty("properties").GetProperty("language").GetProperty("type").GetString() == "string",
         "OpenAPI requires the Windows display language in foreground status");
-    var acquireSchema = spec.RootElement.GetProperty("components").GetProperty("requestBodies").GetProperty("Acquire")
+    var acquireSchema = spec.GetProperty("components").GetProperty("requestBodies").GetProperty("Acquire")
         .GetProperty("content").GetProperty("application/json").GetProperty("schema");
     var nameSchema = acquireSchema.GetProperty("properties").GetProperty("name");
     Check(acquireSchema.GetProperty("required").EnumerateArray().Any(p => p.GetString() == "name") &&
         nameSchema.GetProperty("type").GetString() == "string" && nameSchema.GetProperty("minLength").GetInt32() == 1 &&
         nameSchema.GetProperty("maxLength").GetInt32() == 120, "OpenAPI requires a 1–120 character agent name");
-    var shells = spec.RootElement.GetProperty("components").GetProperty("responses").GetProperty("ShellOutput")
+    var shells = spec.GetProperty("components").GetProperty("responses").GetProperty("ShellOutput")
         .GetProperty("content").GetProperty("application/json").GetProperty("schema")
         .GetProperty("properties").GetProperty("shell").GetProperty("enum");
     Check(shells.GetArrayLength() == 1 && shells[0].GetString() == "powershell", "OpenAPI supports only Windows PowerShell");

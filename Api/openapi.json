@@ -3,7 +3,7 @@
   "info": {
     "title": "DeskLink",
     "version": "2.0.0",
-    "description": "Tray-controlled Windows 11 desktop automation, Windows PowerShell 5.1 and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Operations have no fixed server-side time limit. Client disconnect or Pause cancels pending work. GUI work also ends with the lease, whose clock continues through the local user dialog."
+    "description": "Control a Windows 11 desktop, run Windows PowerShell 5.1 commands and transfer files. Send Authorization: Bearer <token> on every request.\n\nRead GET /v1/foreground for the user's Windows display language and desktop availability. To control the desktop, POST your name, task intent and requested seconds to /v1/foreground/try_acquire for an immediate decision or /v1/foreground/acquire to wait. Check held before using the returned leaseId. The user sees your name and task on every monitor.\n\nSend the leaseId in X-DeskLink-Lease on every user32, uia and wgc request, including reads and screenshots. Run one desktop operation at a time. GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. The clock keeps running while the user decides whether to take over. Stop if the user takes over. Release control promptly with POST /v1/foreground/release and the lease header.\n\nSet deadlines in your client. Operations have no fixed server-side time limit. Disconnecting or pausing cancels pending work, but an action sent to Windows may already have happened. Check the desktop before retrying. PowerShell and file transfers require no lease and may be disabled in Settings."
   },
   "servers": [
     {
@@ -17,6 +17,22 @@
     }
   ],
   "paths": {
+    "/": {
+      "get": {
+        "tags": ["openapi"],
+        "operationId": "discoverOpenApi",
+        "summary": "Redirect to this server's API description.",
+        "responses": {
+          "307": {
+            "description": "Follow the redirect with the same Bearer token.",
+            "headers": {
+              "Location": { "required": true, "schema": { "type": "string", "const": "/v1/openapi.json" } }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/v1/openapi.json": {
       "get": {
         "tags": ["openapi"],
@@ -549,6 +565,7 @@
         "tags": ["fs"],
         "operationId": "readFile",
         "summary": "Stream raw bytes of a local file as the signed-in user (no size limit). No foreground lease required.",
+        "description": "URL-encode the absolute Windows drive path, for example /v1/fs?path=C%3A%5Cwork%5Ctest.txt. UNC and device paths are rejected.",
         "parameters": [
           { "in": "query", "name": "path", "required": true, "schema": { "type": "string", "maxLength": 1024 } }
         ],
@@ -564,6 +581,7 @@
         "tags": ["fs"],
         "operationId": "writeFile",
         "summary": "Stream raw bytes to a local file as the signed-in user (no size limit). No foreground lease required.",
+        "description": "URL-encode the absolute Windows drive path. UNC and device paths are rejected. PUT creates missing folders and overwrites the destination, even with an empty body.",
         "parameters": [
           { "in": "query", "name": "path", "required": true, "schema": { "type": "string", "maxLength": 1024 } }
         ],

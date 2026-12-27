@@ -17,6 +17,7 @@ namespace DeskLink.Api;
 
 public sealed class Server : IAsyncDisposable
 {
+    private const string OpenApiPath = "/v1/openapi.json";
     private const string LeaseHeader = "X-DeskLink-Lease";
     private const string RemainingHeader = "X-DeskLink-Remaining-Seconds";
     private sealed record AcquireBody(string Name, string Intent, int Seconds);
@@ -216,9 +217,14 @@ public sealed class Server : IAsyncDisposable
             if (context.Features.Get<IHttpMinResponseDataRateFeature>() is { } download)
                 download.MinDataRate = null;
 
-            if (request.Method == "GET" && path == "/v1/openapi.json")
+            if (request.Method == "GET" && path is "/" or OpenApiPath)
             {
                 if (request.Query.Count != 0) throw ApiError.Bad("Unexpected query parameter.");
+                if (path == "/")
+                {
+                    response.Redirect(OpenApiPath, permanent: false, preserveMethod: true);
+                    return;
+                }
                 response.ContentType = "application/json";
                 using var spec = typeof(Server).Assembly.GetManifestResourceStream("openapi.json")!;
                 await spec.CopyToAsync(response.Body, cancel);
