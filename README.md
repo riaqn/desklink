@@ -6,7 +6,7 @@ DeskLink is a Windows tray app that gives authenticated clients access to the cu
 
 ## Start here
 
-1. Choose **win-x64** for Intel or AMD, or **win-arm64** for Windows on Arm. Extract the ZIP and run **DeskLink.exe** as your usual Windows user. The runtime is included. This build is unsigned, so Windows may show a publisher warning.
+1. Download [win-x64](https://github.com/riaqn/desklink/releases/latest/download/DeskLink-win-x64.zip) for Intel or AMD, or [win-arm64](https://github.com/riaqn/desklink/releases/latest/download/DeskLink-win-arm64.zip) for Windows on Arm. Extract the ZIP and run **DeskLink.exe** as your usual Windows user. The runtime is included. This build is unsigned, so Windows may show a publisher warning.
 2. Find the blue monitor icon near the clock. It may be under **Show hidden icons**. Right-click for controls, or double-click for **Settings**.
 3. Choose **Copy token**. Paste it into your client's secret field.
 4. Connect over plain HTTP to the configured address (default `http://127.0.0.1:47831`, or your trusted LAN/VPN IP) with `Authorization: Bearer <token>` on every request.
@@ -93,6 +93,8 @@ The app embeds [the OpenAPI 3.1 definition](Api/openapi.json) and serves it at `
 Shell and file access is enabled by default (**Enable shell (PowerShell/cmd/pwsh) and file transfer** in tray settings). Each shell endpoint accepts `{"command":"...","workingDirectory":"..."}` (`command` 1–8192 chars, default working directory `%USERPROFILE%`) and returns `{"shell","exitCode","stdout","stderr","truncated"}` (UTF-8, 16384 chars per stream). Shell commands have no server-side timeout. Disconnecting the HTTP client or pausing DeskLink immediately terminates the process tree.
 
 ## Verification and source builds
+
+To verify a download, run `Get-FileHash .\DeskLink-win-x64.zip -Algorithm SHA256` in PowerShell, substituting your ZIP's name. Compare the result with `SHA256SUMS.txt` from the [same release](https://github.com/riaqn/desklink/releases).
 
 Run these commands from the repository root with the .NET 10 SDK. The automated tests use a simulated desktop and run on Linux or Windows. The tray app requires Windows 11.
 

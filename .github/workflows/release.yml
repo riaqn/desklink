@@ -1,0 +1,78 @@
+name: Release DeskLink
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      DOTNET_NOLOGO: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check release version
+        run: |
+          version=$(dotnet msbuild DeskLink/DeskLink.csproj -getProperty:Version)
+          api_version=$(jq -r '.info.version' Api/openapi.json)
+          if [[ "$GITHUB_REF_NAME" != "v$version" || "$api_version" != "$version" ]]; then
+            echo "Version mismatch between tag $GITHUB_REF_NAME, DeskLink $version and OpenAPI $api_version"
+            exit 1
+          fi
+      - name: Build and test
+        run: |
+          dotnet build DeskLink.slnx -c Release
+          dotnet run --project Tests -c Release --no-build
+      - name: Package Windows binaries
+        run: |
+          mkdir release
+          sed -e 's|(Api/openapi.json)|(openapi.json)|g' -e 's|\.\\Tests\\Test-DeskLink.ps1|.\\Test-DeskLink.ps1|g' README.md > "$RUNNER_TEMP/README.md"
+          for rid in win-x64 win-arm64; do
+            dotnet publish DeskLink/DeskLink.csproj -r "$rid" -c Release --no-restore -o "artifacts/$rid"
+            python3 -m zipfile -c "release/DeskLink-$rid.zip" \
+              "artifacts/$rid/DeskLink.exe" "$RUNNER_TEMP/README.md" 使用说明.md \
+              Api/openapi.json Tests/Test-DeskLink.ps1
+          done
+          cd release
+          sha256sum DeskLink-*.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "DeskLink $GITHUB_REF_NAME" --notes-file - \
+            DeskLink-win-x64.zip DeskLink-win-arm64.zip SHA256SUMS.txt <<'NOTES'
+          **Windows 11** · Choose **win-x64** for Intel or AMD, or **win-arm64** for Windows on Arm.
+
+          Extract the ZIP and run `DeskLink.exe` as your usual Windows user. The .NET runtime is included. The executable is unsigned, so Windows may show a publisher warning.
+
+          Keep your access token private. Shell commands and file transfers are enabled by default. Use DeskLink only on a trusted private network or VPN.
+
+          Both ZIPs include English and Chinese instructions, the OpenAPI schema and a PowerShell smoke test.
+          NOTES
