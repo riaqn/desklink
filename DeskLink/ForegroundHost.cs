@@ -1,0 +1,380 @@
+using System.Runtime.InteropServices;
+using DeskLink.Api;
+
+namespace DeskLink;
+
+internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
+{
+    private const int WhKeyboardLl = 13;
+    private const int WhMouseLl = 14;
+    private const uint LlmhfInjected = 0x01;
+    private const uint LlkhfInjected = 0x10;
+    private const uint LlkhfAltDown = 0x20;
+    private const uint LlkhfUp = 0x80;
+    private const uint WdaExcludeFromCapture = 0x11;
+
+    private delegate nint HookProc(int code, nint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointStruct { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MsllHookStruct
+    {
+        public PointStruct Pt;
+        public uint MouseData, Flags, Time;
+        public nuint Extra;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KbdllHookStruct
+    {
+        public uint VkCode, ScanCode, Flags, Time;
+        public nuint Extra;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetWindowsHookEx(int idHook, HookProc lpfn, nint hMod, uint dwThreadId);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnhookWindowsHookEx(nint hhk);
+    [DllImport("user32.dll")]
+    private static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetModuleHandle(string? lpModuleName);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowDisplayAffinity(nint hWnd, uint dwAffinity);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+
+    private readonly Thread thread;
+    private readonly ManualResetEventSlim ready = new();
+    private readonly HookProc mouseProc;
+    private readonly HookProc keyProc;
+    private readonly WinEventProc desktopProc;
+    private readonly List<OverlayForm> overlays = [];
+    private System.Windows.Forms.Timer? countdown;
+    private Control? marshal;
+    private ForegroundGate? gate;
+    private string currentIntent = "";
+    private nint mouseHook;
+    private nint keyHook;
+    private DialogEscape escape = new();
+    private nint desktopHook;
+    // Only the guard thread touches this. Remember a release even if its
+    // callback runs before the matching activation reaches the UI queue.
+    private long generation;
+    private volatile bool disposed;
+
+    public ForegroundHost()
+    {
+        mouseProc = OnMouse;
+        keyProc = OnKey;
+        desktopProc = (hook, _, _, _, _, _, _) =>
+        {
+            if (hook == desktopHook && intervention != null) gate!.Deny(intervention);
+        };
+        thread = new Thread(RunLoop) { Name = "Foreground guard", IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        ready.Wait();
+    }
+
+    public void Attach(ForegroundGate owner) => gate = owner;
+
+    private void RunLoop()
+    {
+        var anchor = new Control();
+        _ = anchor.Handle;
+        marshal = anchor;
+        ready.Set();
+        try
+        {
+            Application.Run();
+        }
+        finally
+        {
+            TeardownOnUiThread();
+            anchor.Dispose();
+        }
+    }
+
+    private Control Guard => !disposed && marshal is { IsHandleCreated: true } target
+        ? target : throw ApiError.Conflict("The foreground guard is unavailable.");
+
+    public void OnAcquired(long gen, string intent) =>
+        Guard.Invoke(() => ActivateOnUiThread(gen, intent));
+
+    public void OnIntentChanged(long gen, string intent)
+    {
+        Guard.Invoke(() =>
+        {
+            if (gen != generation) return;
+            currentIntent = intent;
+            foreach (var overlay in overlays) overlay.SetIntent(intent);
+        });
+    }
+
+    public void OnReleased(long gen)
+    {
+        if (disposed || marshal is not { IsHandleCreated: true } target) return;
+        try { target.BeginInvoke(() => TeardownIfCurrent(gen)); }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    private void ActivateOnUiThread(long gen, string intent)
+    {
+        if (gen <= generation) return;
+        generation = gen;
+        TeardownOnUiThread();
+        currentIntent = intent;
+        Input.StartHold();
+        escape = new();
+        // Show the intent only after all hooks are listening.
+        var seconds = gate!.BannerSeconds(gen);
+        foreach (var screen in Screen.AllScreens)
+            overlays.Add(new OverlayForm(screen.Bounds, intent, seconds));
+        foreach (var form in overlays) _ = form.Handle;
+        var module = GetModuleHandle(null);
+        mouseHook = SetWindowsHookEx(WhMouseLl, mouseProc, module, 0);
+        keyHook = SetWindowsHookEx(WhKeyboardLl, keyProc, module, 0);
+        desktopHook = SetWinEventHook(DesktopSwitch, DesktopSwitch, 0, desktopProc, 0, 0, 0);
+        if (mouseHook == 0 || keyHook == 0 || desktopHook == 0)
+        {
+            TeardownOnUiThread();
+            throw ApiError.Conflict("Windows could not install foreground input hooks.");
+        }
+        // Check once on acquisition. Windows must receive the release of
+        // any key or mouse button it saw pressed before these hooks existed.
+        for (int key = 1; key <= 0xFE; key++)
+        {
+            if (GetAsyncKeyState(key) >= 0) continue;
+            TeardownOnUiThread();
+            throw ApiError.Conflict("A local key or mouse button is still held.");
+        }
+        for (int i = 0; i < overlays.Count; i++) overlays[i].Show();
+        // Only the gate owns the deadline. Sample it for all displays together,
+        // including after the client extends or refreshes its current lease.
+        countdown = new System.Windows.Forms.Timer { Interval = 200 };
+        countdown.Tick += (_, _) =>
+        {
+            int remaining = gate.BannerSeconds(gen);
+            if (remaining == 0) return;
+            foreach (var overlay in overlays) overlay.SetRemaining(remaining);
+        };
+        countdown.Start();
+    }
+
+    private void TeardownIfCurrent(long gen)
+    {
+        if (gen < generation) return;
+        generation = gen;
+        TeardownOnUiThread();
+    }
+
+    private void TeardownOnUiThread()
+    {
+        countdown?.Dispose();
+        countdown = null;
+        if (mouseHook != 0) { UnhookWindowsHookEx(mouseHook); mouseHook = 0; }
+        if (keyHook != 0) { UnhookWindowsHookEx(keyHook); keyHook = 0; }
+        if (desktopHook != 0) { UnhookWinEvent(desktopHook); desktopHook = 0; }
+        CloseIntervention();
+        foreach (var form in overlays)
+        {
+            try { form.Close(); form.Dispose(); }
+            catch (ObjectDisposedException) { }
+        }
+        overlays.Clear();
+    }
+
+    private nint OnMouse(int code, nint wParam, nint lParam)
+    {
+        if (code >= 0)
+        {
+            var info = Marshal.PtrToStructure<MsllHookStruct>(lParam);
+            var own = (info.Flags & LlmhfInjected) != 0 && info.Extra == Input.Tag;
+            if (own)
+            {
+                if ((uint)wParam != 0x0200) Input.Observed();
+            }
+            else if (InterceptInput("mouse", out var active)) return 1;
+            else active?.Presses.ObserveMouse((uint)wParam, info.MouseData);
+        }
+        return CallNextHookEx(mouseHook, code, wParam, lParam);
+    }
+
+    private nint OnKey(int code, nint wParam, nint lParam)
+    {
+        if (code >= 0)
+        {
+            var info = Marshal.PtrToStructure<KbdllHookStruct>(lParam);
+            var own = (info.Flags & LlkhfInjected) != 0 && info.Extra == Input.Tag;
+            if (own) Input.Observed();
+            else
+            {
+                bool blocked = InterceptInput("keyboard", out var active);
+                bool up = (info.Flags & LlkhfUp) != 0;
+                if (info.VkCode == (uint)Keys.Escape)
+                {
+                    // Observe even blocked presses during setup and cooldown.
+                    if (escape.Intercept(up, gate!, active == null ? null : intervention)) return 1;
+                }
+                else if (active != null && !active.Presses.AllowKey(info.VkCode, up,
+                    active.HasForeground, (info.Flags & LlkhfAltDown) != 0)) return 1;
+                if (blocked) return 1;
+            }
+        }
+        return CallNextHookEx(keyHook, code, wParam, lParam);
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        if (marshal is { IsHandleCreated: true } target)
+        {
+            try { target.BeginInvoke(Application.ExitThread); }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        thread.Join(TimeSpan.FromSeconds(2));
+        ready.Dispose();
+    }
+
+    // During a decision a non-activating shade absorbs clicks outside the dialog.
+    private abstract class GuardForm : Form
+    {
+        private const int WsExLayered = 0x00080000;
+        private const int WsExTransparent = 0x00000020;
+        private const int WsExTopMost = 0x00000008;
+        private const int WsExNoActivate = 0x08000000;
+        private const int WsExToolWindow = 0x00000080;
+        protected readonly Rectangle screenBounds;
+
+        private readonly bool passThrough;
+
+        protected GuardForm(Rectangle screenBounds, bool passThrough = true)
+        {
+            this.screenBounds = screenBounds;
+            this.passThrough = passThrough;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var p = base.CreateParams;
+                p.ExStyle |= WsExLayered | WsExTopMost | WsExNoActivate | WsExToolWindow;
+                if (passThrough) p.ExStyle |= WsExTransparent;
+                return p;
+            }
+        }
+
+        protected abstract void PositionForCurrentDpi();
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            PositionForCurrentDpi();
+            SetWindowDisplayAffinity(Handle, WdaExcludeFromCapture);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            PositionForCurrentDpi();
+        }
+    }
+
+    private sealed class ScreenTintForm : GuardForm
+    {
+        public ScreenTintForm(Rectangle screenBounds) : base(screenBounds, passThrough: false)
+        {
+            BackColor = Color.FromArgb(69, 12, 12);
+            // Establish z-order behind the dialog without tinting during startup.
+            Opacity = 0;
+            Bounds = screenBounds;
+        }
+
+        protected override void PositionForCurrentDpi() => Bounds = screenBounds;
+
+        public void ShowTint() => Opacity = 0.38;
+
+        protected override void WndProc(ref Message m)
+        {
+            // Let the shade receive clicks without activating or taking capture.
+            if (m.Msg == 0x0021) m.Result = 3; // WM_MOUSEACTIVATE → MA_NOACTIVATE
+            else if (m.Msg is < 0x0201 or > 0x020E) base.WndProc(ref m);
+        }
+    }
+
+    private sealed class OverlayForm : GuardForm
+    {
+        private readonly Label task = new()
+        {
+            AutoSize = true, UseMnemonic = false, Margin = Padding.Empty,
+            TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.White,
+            BackColor = Color.FromArgb(52, 16, 20)
+        };
+
+        private string intent = "";
+        private bool restoring;
+        private int remaining;
+
+        public OverlayForm(Rectangle screenBounds, string intent, int seconds) : base(screenBounds)
+        {
+            remaining = seconds;
+            BackColor = Color.FromArgb(239, 68, 68);
+            SetPaused(false);
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            var font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+            task.Font = font;
+            task.Disposed += (_, _) => font.Dispose();
+            Controls.Add(task);
+            SizeChanged += (_, _) => CenterBanner();
+            PositionForCurrentDpi();
+            SetIntent(intent);
+        }
+
+        // Showing a hidden WinForms window can raise a foreground event even
+        // with WS_EX_NOACTIVATE. Keep this click-through window in place.
+        public void SetPaused(bool paused) => Opacity = paused ? 0 : 0.92;
+
+        public void SetIntent(string intent, bool restoring = false)
+        {
+            this.intent = intent;
+            this.restoring = restoring;
+            RenderText();
+        }
+
+        public void SetRemaining(int seconds)
+        {
+            if (remaining == seconds) return;
+            remaining = seconds;
+            RenderText();
+        }
+
+        private void RenderText() => task.Text = BannerText.Format(intent, remaining, restoring);
+
+        protected override void PositionForCurrentDpi()
+        {
+            var border = LogicalToDeviceUnits(2);
+            Padding = new Padding(border);
+            task.Location = new Point(border, border);
+            task.Padding = new Padding(LogicalToDeviceUnits(26), LogicalToDeviceUnits(9),
+                LogicalToDeviceUnits(26), LogicalToDeviceUnits(9));
+            task.MaximumSize = new Size(screenBounds.Width - Padding.Horizontal, 0);
+            CenterBanner();
+        }
+
+        private void CenterBanner() => Location = new Point(
+            screenBounds.Left + (screenBounds.Width - Width) / 2, screenBounds.Top + LogicalToDeviceUnits(14));
+    }
+}

@@ -1,0 +1,861 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DeskLink",
+    "version": "1.5.0",
+    "description": "Tray-controlled Windows 11 desktop automation, shell and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Lease time continues through the local user dialog. GUI requests have a separate 20-second deadline."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:47831",
+      "description": "Default local HTTP listener. Replace with the configured URL for this PC."
+    }
+  ],
+  "security": [
+    {
+      "Bearer": []
+    }
+  ],
+  "paths": {
+    "/v1/openapi.json": {
+      "get": {
+        "tags": ["openapi"],
+        "operationId": "openApi",
+        "summary": "Download the API description.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/foreground": {
+      "get": {
+        "tags": ["foreground"],
+        "operationId": "foregroundStatus",
+        "summary": "Check authentication, availability and global lease state.",
+        "description": "Passive check that never returns the lease ID. Supply the optional lease header to check ownership.",
+        "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "held": { "type": "boolean" },
+                    "owned": { "type": "boolean", "description": "True only if the supplied lease ID matches the active lease." },
+                    "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
+                    "preempted": { "type": "boolean" },
+                    "reason": { "type": ["string", "null"], "enum": ["mouse", "keyboard", null] }
+                  },
+                  "required": ["held", "owned", "remainingSeconds", "preempted", "reason"]
+                }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/foreground/acquire": {
+      "post": {
+        "tags": ["foreground"],
+        "operationId": "acquireForeground",
+        "summary": "Wait for a foreground lease or refresh the current lease.",
+        "description": "Omit the lease header for a new lease. Wait for release or expiry without a server-side wait limit. Set the HTTP client timeout or cancel the request to bound the wait. The 20-second body deadline excludes this wait. A local takeover fails pending acquisitions. Lease time starts on grant. An owner can supply the lease header to update the banner and reset the duration, retaining the ID and replacing any previous stream. Stale IDs are rejected.",
+        "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
+        "requestBody": { "$ref": "#/components/requestBodies/Acquire" },
+        "responses": {
+          "200": {
+            "description": "Lease granted.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/LeaseGrant" } },
+              "text/event-stream": { "schema": { "$ref": "#/components/schemas/LeaseStream" } }
+            }
+          },
+          "409": { "$ref": "#/components/responses/ForegroundConflict" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/foreground/try_acquire": {
+      "post": {
+        "tags": ["foreground"],
+        "operationId": "tryAcquireForeground",
+        "summary": "Attempt to acquire a foreground lease immediately.",
+        "description": "Omit the lease header for a new lease. If busy, return HTTP 200 with held=false and remainingSeconds as JSON, even for an event-stream request. The owner may supply the lease header to update the banner and reset the duration with the same ID, replacing any previous stream. Stale IDs are rejected.",
+        "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
+        "requestBody": { "$ref": "#/components/requestBodies/Acquire" },
+        "responses": {
+          "200": {
+            "description": "Lease granted or desktop busy. Only a successful acquisition can open an event stream.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/LeaseGrant" },
+                    { "$ref": "#/components/schemas/Busy" }
+                  ]
+                }
+              },
+              "text/event-stream": { "schema": { "$ref": "#/components/schemas/LeaseStream" } }
+            }
+          },
+          "409": { "$ref": "#/components/responses/ForegroundConflict" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/foreground/extend": {
+      "post": {
+        "tags": ["foreground"],
+        "operationId": "extendForeground",
+        "summary": "Add time to the active lease.",
+        "description": "Adds seconds to the remaining time up to 2147483647 seconds. Preserves the intent, lease ID and event stream.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "requestBody": { "$ref": "#/components/requestBodies/Extend" },
+        "responses": {
+          "200": {
+            "description": "Lease extended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "held": { "type": "boolean", "const": true },
+                    "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
+                  },
+                  "required": ["held", "remainingSeconds"]
+                }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/ForegroundConflict" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/foreground/release": {
+      "post": {
+        "tags": ["foreground"],
+        "operationId": "releaseForeground",
+        "summary": "Release the foreground lease and hide the overlay.",
+        "description": "Send the lease header and no body. Release dismisses any pending dialog, discards queued GUI actions and ends the stream with released. Retrying with the old ID while idle returns held=false and preserves any takeover state.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "held": { "type": "boolean", "const": false },
+                    "remainingSeconds": { "type": "integer", "const": 0 }
+                  },
+                  "required": ["held", "remainingSeconds"]
+                }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/ForegroundConflict" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/user32/windows": {
+      "get": {
+        "tags": ["user32"],
+        "operationId": "listWindows",
+        "summary": "List visible top-level windows.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["remainingSeconds"],
+                  "properties": {
+                    "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
+                    "windows": { "type": "array", "items": { "$ref": "#/components/schemas/Window" } }
+                  }
+                }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/user32/windows/action": {
+      "post": {
+        "tags": ["user32"],
+        "operationId": "actOnWindow",
+        "summary": "Control a top-level window. Move requires x, y, width and height.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "window": { "type": "integer", "format": "int64" },
+                  "action": { "type": "string", "enum": ["focus", "restore", "maximize", "minimize", "move"] },
+                  "x": { "type": "integer", "minimum": -65536, "maximum": 65536 },
+                  "y": { "type": "integer", "minimum": -65536, "maximum": 65536 },
+                  "width": { "type": "integer", "minimum": 1, "maximum": 32768 },
+                  "height": { "type": "integer", "minimum": 1, "maximum": 32768 }
+                },
+                "required": ["window", "action"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/user32/displays": {
+      "get": {
+        "tags": ["user32"],
+        "operationId": "listDisplays",
+        "summary": "Get display rectangles and pointer position in physical desktop pixels.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["remainingSeconds"],
+                  "properties": {
+                    "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
+                    "displays": { "type": "array", "items": { "$ref": "#/components/schemas/Display" } },
+                    "cursor": {
+                      "anyOf": [
+                        { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" } } },
+                        { "type": "null" }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/user32/input/text": {
+      "post": {
+        "tags": ["user32"],
+        "operationId": "typeText",
+        "summary": "Type Unicode text into the currently focused control via SendInput.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 4096 } },
+                "required": ["text"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/user32/input/keys": {
+      "post": {
+        "tags": ["user32"],
+        "operationId": "pressKeys",
+        "summary": "Press and release one key or a simultaneous chord via SendInput.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "keys": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "uniqueItems": true
+                  }
+                },
+                "required": ["keys"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/user32/input/mouse": {
+      "post": {
+        "tags": ["user32"],
+        "operationId": "mouse",
+        "summary": "Inject mouse input via SendInput in physical desktop pixels.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": { "type": "string", "enum": ["move", "click", "doubleClick", "drag", "scroll"] },
+                  "x": { "type": "integer" },
+                  "y": { "type": "integer" },
+                  "button": { "type": "string", "enum": ["left", "middle", "right"] },
+                  "toX": { "type": "integer" },
+                  "toY": { "type": "integer" },
+                  "durationMs": { "type": "integer", "minimum": 16, "maximum": 3000, "default": 320 },
+                  "delta": { "type": "integer", "minimum": -12000, "maximum": 12000, "not": { "const": 0 } }
+                },
+                "required": ["action", "x", "y"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Accepted" } } }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/uia/tree": {
+      "get": {
+        "tags": ["uia"],
+        "operationId": "tree",
+        "summary": "Inspect UI Automation tree of a window or element (defaults to foreground window).",
+        "parameters": [
+          { "$ref": "#/components/parameters/Lease" },
+          { "in": "query", "name": "window", "required": false, "schema": { "type": "integer", "format": "int64" } },
+          { "in": "query", "name": "element", "required": false, "schema": { "type": "string" } },
+          { "in": "query", "name": "depth", "required": false, "schema": { "type": "integer", "minimum": 0, "maximum": 15, "default": 5 } },
+          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 250 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["remainingSeconds"],
+                  "properties": {
+                    "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
+                    "root": { "$ref": "#/components/schemas/Element" },
+                    "count": { "type": "integer" },
+                    "limitReached": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/uia/point": {
+      "get": {
+        "tags": ["uia"],
+        "operationId": "elementAtPoint",
+        "summary": "Inspect the UI Automation element at a physical desktop point.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Lease" },
+          { "in": "query", "name": "x", "required": true, "schema": { "type": "integer" } },
+          { "in": "query", "name": "y", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ElementResult" } } }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/uia/focused": {
+      "get": {
+        "tags": ["uia"],
+        "operationId": "focusedElement",
+        "summary": "Inspect the UI Automation element with keyboard focus.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ElementResult" } } }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/uia/action": {
+      "post": {
+        "tags": ["uia"],
+        "operationId": "actOnElement",
+        "summary": "Execute a UI Automation pattern action on an element.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "element": { "type": "string" },
+                  "action": {
+                    "type": "string",
+                    "enum": ["focus", "invoke", "read", "setValue", "select", "toggle", "expand", "collapse", "scroll", "scrollIntoView"]
+                  },
+                  "value": { "type": "string", "maxLength": 8192 },
+                  "horizontal": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "vertical": { "type": "number", "minimum": 0, "maximum": 100 }
+                },
+                "required": ["element", "action"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/Accepted" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "text": { "type": "string" },
+                        "truncated": { "type": "boolean" },
+                        "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
+                      },
+                      "required": ["text", "truncated", "remainingSeconds"]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/wgc/screenshot": {
+      "get": {
+        "tags": ["wgc"],
+        "operationId": "capture",
+        "summary": "Capture a display, window, or the foreground window as PNG via Windows Graphics Capture.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Lease" },
+          { "in": "query", "name": "display", "required": false, "schema": { "type": "integer", "minimum": 0 } },
+          { "in": "query", "name": "window", "required": false, "schema": { "type": "integer", "format": "int64" } },
+          { "in": "query", "name": "foreground", "required": false, "schema": { "type": "boolean", "default": false } },
+          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "boolean", "default": true } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+            "content": { "image/png": {} }
+          },
+          "409": { "$ref": "#/components/responses/GuiConflict" },
+          "default": { "$ref": "#/components/responses/GuiError" }
+        }
+      }
+    },
+    "/v1/powershell": {
+      "post": {
+        "tags": ["powershell"],
+        "operationId": "runPowerShell",
+        "summary": "Execute an arbitrary Windows PowerShell 5.1 (powershell.exe) command as the signed-in user. No foreground lease required.",
+        "requestBody": { "$ref": "#/components/requestBodies/ShellCommand" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/ShellOutput" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/cmd": {
+      "post": {
+        "tags": ["cmd"],
+        "operationId": "runCmd",
+        "summary": "Execute an arbitrary cmd.exe command as the signed-in user. No foreground lease required.",
+        "requestBody": { "$ref": "#/components/requestBodies/ShellCommand" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/ShellOutput" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/pwsh": {
+      "post": {
+        "tags": ["pwsh"],
+        "operationId": "runPwsh",
+        "summary": "Execute an arbitrary PowerShell 7+ (pwsh.exe) command as the signed-in user when installed. No foreground lease required.",
+        "requestBody": { "$ref": "#/components/requestBodies/ShellCommand" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/ShellOutput" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/fs": {
+      "get": {
+        "tags": ["fs"],
+        "operationId": "readFile",
+        "summary": "Stream raw bytes of a local file as the signed-in user (no size limit). No foreground lease required.",
+        "parameters": [
+          { "in": "query", "name": "path", "required": true, "schema": { "type": "string", "maxLength": 1024 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": { "application/octet-stream": {} }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "put": {
+        "tags": ["fs"],
+        "operationId": "writeFile",
+        "summary": "Stream raw bytes to a local file as the signed-in user (no size limit). No foreground lease required.",
+        "parameters": [
+          { "in": "query", "name": "path", "required": true, "schema": { "type": "string", "maxLength": 1024 } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/octet-stream": {} }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "path": { "type": "string" }, "size": { "type": "integer" } },
+                  "required": ["path", "size"]
+                }
+              }
+            }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "Bearer": { "type": "http", "scheme": "bearer" }
+    },
+    "parameters": {
+      "Lease": {
+        "in": "header",
+        "name": "X-DeskLink-Lease",
+        "description": "Opaque ID returned when acquiring the foreground lease.",
+        "required": true,
+        "schema": { "$ref": "#/components/schemas/LeaseId" }
+      },
+      "OptionalLease": {
+        "in": "header",
+        "name": "X-DeskLink-Lease",
+        "description": "Supply the current lease ID to check ownership or refresh the lease. Omit for a new acquisition.",
+        "required": false,
+        "schema": { "$ref": "#/components/schemas/LeaseId" }
+      }
+    },
+    "headers": {
+      "RemainingSeconds": {
+        "description": "Whole seconds remaining on the active lease, rounded up.",
+        "required": true,
+        "schema": { "$ref": "#/components/schemas/RemainingSeconds" }
+      }
+    },
+    "requestBodies": {
+      "Acquire": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["intent", "seconds"],
+              "properties": {
+                "intent": {
+                  "type": "string", "minLength": 1, "maxLength": 120,
+                  "description": "One nonblank line describing the task. Shown with the remaining seconds on every monitor."
+                },
+                "seconds": { "$ref": "#/components/schemas/Seconds" }
+              }
+            },
+            "example": { "intent": "Check printer settings", "seconds": 60 }
+          }
+        }
+      },
+      "Extend": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["seconds"],
+              "properties": { "seconds": { "$ref": "#/components/schemas/Seconds" } }
+            },
+            "example": { "seconds": 30 }
+          }
+        }
+      },
+      "ShellCommand": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "command": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                "workingDirectory": { "type": ["string", "null"], "maxLength": 1024 }
+              },
+              "additionalProperties": false,
+              "required": ["command"]
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "ForegroundConflict": {
+        "description": "Foreground control unavailable, missing, invalid, expired or preempted. Check code when present. A takeover stops pending acquisitions and GUI calls.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "GuiConflict": {
+        "description": "GUI operation blocked. Check code when present. Remaining time is zero for a missing or invalid lease.",
+        "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GuiError" } } }
+      },
+      "GuiError": {
+        "description": "GUI errors report time left on the supplied lease. Requests rejected before lease validation report zero.",
+        "headers": { "X-DeskLink-Remaining-Seconds": { "$ref": "#/components/headers/RemainingSeconds" } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GuiError" } } }
+      },
+      "Error": {
+        "description": "Request failed",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "ShellOutput": {
+        "description": "Command completed (client disconnect or tray pause terminates the process tree)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "shell": { "type": "string", "enum": ["powershell", "cmd", "pwsh"] },
+                "exitCode": { "type": "integer" },
+                "stdout": { "type": "string" },
+                "stderr": { "type": "string" },
+                "truncated": { "type": "boolean" }
+              },
+              "additionalProperties": false,
+              "required": ["shell", "exitCode", "stdout", "stderr", "truncated"]
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "LeaseId": {
+        "type": "string",
+        "pattern": "^[0-9A-F]{64}$",
+        "description": "Keep this ID private and pass it unchanged in X-DeskLink-Lease."
+      },
+      "Seconds": {
+        "type": "integer", "format": "int32", "minimum": 1, "maximum": 2147483647
+      },
+      "RemainingSeconds": {
+        "type": "integer", "format": "int32", "minimum": 0, "maximum": 2147483647,
+        "description": "Time left on the monotonic lease clock, rounded up to whole seconds. The timer runs during local user decisions."
+      },
+      "LeaseGrant": {
+        "type": "object",
+        "properties": {
+          "held": { "type": "boolean", "const": true },
+          "leaseId": { "$ref": "#/components/schemas/LeaseId" },
+          "grantedSeconds": { "$ref": "#/components/schemas/Seconds" },
+          "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
+        },
+        "required": ["held", "leaseId", "grantedSeconds", "remainingSeconds"]
+      },
+      "Busy": {
+        "type": "object",
+        "description": "Control is unavailable immediately. This can include an owner refresh while a local decision is pending.",
+        "additionalProperties": false,
+        "properties": {
+          "held": { "type": "boolean", "const": false },
+          "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
+        },
+        "required": ["held", "remainingSeconds"]
+      },
+      "LeaseStream": {
+        "type": "string",
+        "description": "Send Accept: text/event-stream. The acquired event carries the same JSON as LeaseGrant. Its SSE id is <server-instance>:<generation> for ordering holds within a server instance. Refresh preserves the generation. The ID grants no access or replay. One terminal event follows (released, replaced, expired or preempted). Preempted includes reason (mouse or keyboard) and an optional user comment. Continue and extend preserve the stream. Disconnecting the active stream releases control. Closing a replaced stream has no effect on its successor."
+      },
+      "Bounds": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number" },
+          "height": { "type": "number" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string" },
+          "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" },
+          "code": { "type": "string", "enum": ["foreground_not_held", "invalid_lease", "lease_expired", "foreground_preempted"] },
+          "reason": { "type": "string", "enum": ["mouse", "keyboard"] },
+          "comment": { "type": ["string", "null"], "description": "Optional reason given by the desktop user when declining." }
+        },
+        "required": ["error"]
+      },
+      "GuiError": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Error" },
+          { "type": "object", "required": ["remainingSeconds"] }
+        ]
+      },
+      "Accepted": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" },
+          "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" }
+        },
+        "required": ["ok", "remainingSeconds"]
+      },
+      "ElementResult": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Element" },
+          {
+            "type": "object",
+            "properties": { "remainingSeconds": { "$ref": "#/components/schemas/RemainingSeconds" } },
+            "required": ["remainingSeconds"]
+          }
+        ]
+      },
+      "Window": {
+        "type": "object",
+        "properties": {
+          "window": { "type": "integer", "format": "int64" },
+          "pid": { "type": "integer" },
+          "title": { "type": "string" },
+          "focused": { "type": "boolean" },
+          "minimized": { "type": "boolean" },
+          "maximized": { "type": "boolean" },
+          "bounds": { "$ref": "#/components/schemas/Bounds" }
+        }
+      },
+      "Display": {
+        "type": "object",
+        "properties": {
+          "display": { "type": "integer" },
+          "name": { "type": "string" },
+          "primary": { "type": "boolean" },
+          "x": { "type": "integer" },
+          "y": { "type": "integer" },
+          "width": { "type": "integer" },
+          "height": { "type": "integer" }
+        }
+      },
+      "Element": {
+        "type": "object",
+        "properties": {
+          "element": { "type": "string" },
+          "pid": { "type": "integer" },
+          "type": { "type": "string" },
+          "name": { "type": "string" },
+          "automationId": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "focused": { "type": "boolean" },
+          "offscreen": { "type": "boolean" },
+          "password": { "type": "boolean" },
+          "toggle": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "selected": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] },
+          "expansion": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "bounds": { "anyOf": [{ "$ref": "#/components/schemas/Bounds" }, { "type": "null" }] },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["focus", "invoke", "read", "setValue", "select", "toggle", "expand", "collapse", "scroll", "scrollIntoView"]
+            }
+          },
+          "children": { "type": "array", "items": { "$ref": "#/components/schemas/Element" } }
+        }
+      }
+    }
+  }
+}
