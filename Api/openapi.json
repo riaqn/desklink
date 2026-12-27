@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DeskLink",
-    "version": "1.5.0",
+    "version": "2.0.0",
     "description": "Tray-controlled Windows 11 desktop automation, Windows PowerShell 5.1 and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Operations have no fixed server-side time limit. Client disconnect or Pause cancels pending work. GUI work also ends with the lease, whose clock continues through the local user dialog."
   },
   "servers": [
