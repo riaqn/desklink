@@ -62,6 +62,7 @@ internal static class Files
                     await fs.FlushAsync(cancel);
                     written = fs.Length;
                 }
+                cancel.ThrowIfCancellationRequested();
                 File.Move(tmp, full, overwrite: true);
             }
             finally

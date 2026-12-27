@@ -14,6 +14,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
     {
         internal readonly long Generation = generation;
         internal readonly string LeaseId = Settings.GenerateToken();
+        internal readonly CancellationTokenSource Lifetime = new();
         internal readonly TaskCompletionSource Ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal long Started;
         internal TimeSpan Duration = TimeSpan.FromSeconds(seconds);
@@ -60,7 +61,10 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
 
     // Capture before parsing the body. Only a new, unowned acquire may
     // wait across generations, and it must never undo a user takeover.
-    internal readonly record struct Snapshot(Hold? Current, long Takeovers);
+    internal readonly record struct Snapshot(Hold? Current, long Takeovers)
+    {
+        internal Hold? Owner(string? leaseId) => Current?.LeaseId == leaseId ? Current : null;
+    }
     internal Snapshot Capture()
     {
         lock (sync)
@@ -159,7 +163,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         return held;
     }
 
-    internal int Extend(string? leaseId, int seconds, CancellationToken cancel)
+    internal int Extend(string? leaseId, int seconds, CancellationToken cancel, Snapshot? start = null)
     {
         ValidateSeconds(seconds);
         lock (sync)
@@ -167,7 +171,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
             cancel.ThrowIfCancellationRequested();
             var now = clock.GetTimestamp();
             var remaining = RemainingLocked(now);
-            var current = RequireOwner(leaseId);
+            var current = RequireOwner(leaseId, start);
             // Add to the exact deadline, never to the rounded display value.
             var left = remaining + TimeSpan.FromSeconds(seconds);
             if (left > TimeSpan.FromSeconds(int.MaxValue)) left = TimeSpan.FromSeconds(int.MaxValue);
@@ -351,6 +355,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
             preemptReason = lastTakeoverReason = takeover.Reason;
             takeovers++;
         }
+        _ = old.Lifetime.CancelAsync();
         _ = operation?.CancelAsync();
         old.Pending?.Idle.TrySetCanceled();
         old.Pending?.Done.TrySetResult();
@@ -397,7 +402,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
         }
         finally
         {
-            // Hold results and errors until the decision or request deadline.
+            // Hold results and errors until the decision, cancellation or end of the lease.
             // A second intervention may have started before we resume.
             while (true)
             {
@@ -414,7 +419,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
             }
         }
 
-        // A provider can outlive its timeout. Only the worker frees its slot.
+        // A provider can ignore cancellation. Only the worker frees its slot.
         async Task<object> RunAsync()
         {
             try
@@ -437,7 +442,7 @@ public sealed class ForegroundGate(IForegroundHost? host = null, TimeProvider? t
     private static ApiError InvalidLease() => ApiError.Conflict("The current foreground lease is required.", "invalid_lease");
     private static ApiError Expired() => ApiError.Conflict("The foreground lease expired.", "lease_expired");
 
-    private static ApiError Ended(Hold old) =>
+    internal static ApiError Ended(Hold old) =>
         old.Expired ? Expired() :
         old.EndedBy is { } takeover
             ? Preempted(takeover)

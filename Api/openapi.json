@@ -3,7 +3,7 @@
   "info": {
     "title": "DeskLink",
     "version": "1.5.0",
-    "description": "Tray-controlled Windows 11 desktop automation, Windows PowerShell 5.1 and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Lease time continues through the local user dialog. GUI requests have a separate 20-second deadline."
+    "description": "Tray-controlled Windows 11 desktop automation, Windows PowerShell 5.1 and file transfer. Pass the Bearer token in Authorization on every request. Acquire one foreground lease and pass X-DeskLink-Lease on every user32, uia and wgc request. All GUI responses include X-DeskLink-Remaining-Seconds and JSON results include remainingSeconds. Operations have no fixed server-side time limit. Client disconnect or Pause cancels pending work. GUI work also ends with the lease, whose clock continues through the local user dialog."
   },
   "servers": [
     {
@@ -66,7 +66,7 @@
         "tags": ["foreground"],
         "operationId": "acquireForeground",
         "summary": "Wait for a foreground lease or refresh the current lease.",
-        "description": "Omit the lease header for a new lease. Wait for release or expiry without a server-side wait limit. Set the HTTP client timeout or cancel the request to bound the wait. The 20-second body deadline excludes this wait. A local takeover fails pending acquisitions. Lease time starts on grant. An owner can supply the lease header to update the banner and reset the duration, retaining the ID and replacing any previous stream. Stale IDs are rejected.",
+        "description": "Omit the lease header for a new lease. Wait for release or expiry without a server-side wait limit. Set the HTTP client timeout or cancel the request to bound the wait. A local takeover fails pending acquisitions. Lease time starts on grant. An owner can supply the lease header to update the banner and reset the duration, retaining the ID and replacing any previous stream. Stale IDs are rejected.",
         "parameters": [{ "$ref": "#/components/parameters/OptionalLease" }],
         "requestBody": { "$ref": "#/components/requestBodies/Acquire" },
         "responses": {
@@ -508,6 +508,7 @@
         "tags": ["wgc"],
         "operationId": "capture",
         "summary": "Capture a display, window, or the foreground window as PNG via Windows Graphics Capture.",
+        "description": "Wait for the first frame while the request and lease are active. Return HTTP 409 if the capture target closes before the first frame arrives.",
         "parameters": [
           { "$ref": "#/components/parameters/Lease" },
           { "in": "query", "name": "display", "required": false, "schema": { "type": "integer", "minimum": 0 } },
@@ -682,7 +683,7 @@
         "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
       },
       "ShellOutput": {
-        "description": "Command completed (client disconnect or tray pause terminates the process tree)",
+        "description": "PowerShell exited and output capture finished. Client disconnect or tray pause cancels the wait and requests termination of a running PowerShell process tree.",
         "content": {
           "application/json": {
             "schema": {

@@ -48,7 +48,7 @@ internal sealed partial class ForegroundHost
         try
         {
             // A native batch can already be in Windows, e.g. a drag. Do not
-            // expose a button to its final mouse-up. Yield if the worker hangs.
+            // expose a button to its final mouse-up. Limit how long we block local input.
             using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4)))
             {
                 await decision.Ready.WaitAsync(deadline.Token);

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -139,20 +140,16 @@ public sealed class Server : IAsyncDisposable
     }
 
     private async Task Acquire(HttpContext context, ForegroundGate.Snapshot start, string? leaseId,
-        bool tryOnly, CancellationTokenSource timeout)
+        bool tryOnly, CancellationToken cancel)
     {
         var request = context.Request;
         var response = context.Response;
-        var cancel = timeout.Token;
         var body = await ReadBody<AcquireBody>(request, cancel);
         string intent = BannerIntent(body.Intent);
         bool streaming = request.GetTypedHeaders().Accept?.Any(media =>
             media.MediaType.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase) &&
             media.Quality is null or > 0) == true;
         var watch = streaming ? new ForegroundGate.Watch() : null;
-        // The caller controls how long to wait. Only body parsing uses the
-        // ordinary request deadline. Disconnect and Pause still cancel admission.
-        timeout.CancelAfter(Timeout.InfiniteTimeSpan);
         var (id, remainingSeconds) = await foreground.AcquireAsync(intent, body.Seconds, watch, cancel, leaseId, tryOnly, start);
         if (id == null)
         {
@@ -181,6 +178,7 @@ public sealed class Server : IAsyncDisposable
         var request = context.Request;
         var response = context.Response;
         CancellationToken active = default;
+        ForegroundGate.Hold? owner = null;
         string? leaseId = null;
         var path = request.Path.Value;
         bool gui = path != null && (path.StartsWith("/v1/user32/", StringComparison.Ordinal) ||
@@ -196,15 +194,27 @@ public sealed class Server : IAsyncDisposable
             }
             if (request.Headers.ContainsKey("Origin") || request.Headers.ContainsKey("Sec-Fetch-Site"))
                 throw new ApiError(403, "Browser requests are disabled.");
-            CancellationTokenSource timeout;
             lock (sync)
-            {
                 active = access?.Token ?? throw new ApiError(503, "Desktop access is paused.");
-                timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, active);
-            }
-            using var _ = timeout;
-            timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            var cancel = timeout.Token;
+            var start = foreground.Capture();
+            bool acquire = path is "/v1/foreground/acquire" or "/v1/foreground/try_acquire";
+            bool leaseRequest = acquire || path is "/v1/foreground" or "/v1/foreground/extend" or "/v1/foreground/release";
+            if (gui || leaseRequest) leaseId = LeaseId(request);
+
+            // Follow the original owner through the body read, admission and response.
+            // A new acquisition may wait across holds. Status and release must
+            // still return a result after the current hold ends.
+            if (gui || acquire || path == "/v1/foreground/extend") owner = start.Owner(leaseId);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
+                context.RequestAborted, active, owner?.Lifetime.Token ?? default);
+            var cancel = lifetime.Token;
+
+            // Only an authenticated caller can choose to wait through a slow transfer.
+            // Keep the header, connection and JSON size limits in place.
+            if (context.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } upload)
+                upload.MinDataRate = null;
+            if (context.Features.Get<IHttpMinResponseDataRateFeature>() is { } download)
+                download.MinDataRate = null;
 
             if (request.Method == "GET" && path == "/v1/openapi.json")
             {
@@ -214,15 +224,12 @@ public sealed class Server : IAsyncDisposable
                 await spec.CopyToAsync(response.Body, cancel);
                 return;
             }
-            var start = foreground.Capture();
-            if (path is "/v1/foreground" or "/v1/foreground/acquire" or "/v1/foreground/try_acquire"
-                or "/v1/foreground/extend" or "/v1/foreground/release")
+            if (leaseRequest)
             {
                 if (request.Query.Count != 0) throw ApiError.Bad("Unexpected query parameter.");
-                leaseId = LeaseId(request);
-                if (request.Method == "POST" && path is "/v1/foreground/acquire" or "/v1/foreground/try_acquire")
+                if (acquire && request.Method == "POST")
                 {
-                    await Acquire(context, start, leaseId, path == "/v1/foreground/try_acquire", timeout);
+                    await Acquire(context, start, leaseId, path == "/v1/foreground/try_acquire", cancel);
                     return;
                 }
                 object fgResult = (request.Method, path) switch
@@ -232,7 +239,8 @@ public sealed class Server : IAsyncDisposable
                     ("POST", "/v1/foreground/extend") => new
                     {
                         held = true,
-                        remainingSeconds = foreground.Extend(leaseId, (await ReadBody<ExtendBody>(request, cancel)).Seconds, cancel)
+                        remainingSeconds = foreground.Extend(leaseId,
+                            (await ReadBody<ExtendBody>(request, cancel)).Seconds, cancel, start)
                     },
                     _ => throw ApiError.Missing("Unknown method or path.")
                 };
@@ -241,55 +249,33 @@ public sealed class Server : IAsyncDisposable
             }
             if (path is "/v1/powershell" or "/v1/fs" && !allowShell)
                 throw new ApiError(403, "Shell and file access is disabled in DeskLink settings.");
-            if (request.Method == "PUT" && path == "/v1/fs")
-            {
-                if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { } limitFeature)
-                    limitFeature.MaxRequestBodySize = null;
-            }
-
-            if (gui) leaseId = LeaseId(request);
             var command = await Parse(request, cancel);
-            if (command is RunShellCommand)
+            if (command is WriteFileCommand && context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { } size)
+                size.MaxRequestBodySize = null;
+
+            if (command is RunShellCommand or ReadFileCommand or WriteFileCommand)
             {
-                // No server-side timeout for shell: canceled on client disconnect (RequestAborted) or tray Pause.
-                using var shellCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, active);
-                var shellCancel = shellCts.Token;
-                shellCancel.ThrowIfCancellationRequested();
-                var shellResult = await desktop.ExecuteAsync(command, shellCancel).WaitAsync(shellCancel);
-                shellCancel.ThrowIfCancellationRequested();
-                await response.WriteAsJsonAsync(shellResult, Json, shellCancel);
-                return;
-            }
-            if (command is ReadFileCommand or WriteFileCommand)
-            {
-                // Streamed file transfer with no size cap and no arbitrary server-side timeout;
-                // canceled immediately on client disconnect (RequestAborted) or tray Pause.
-                using var fsCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, active);
-                var fsCancel = fsCts.Token;
-                fsCancel.ThrowIfCancellationRequested();
-                var fsResult = await desktop.ExecuteAsync(command, fsCancel).WaitAsync(fsCancel);
-                fsCancel.ThrowIfCancellationRequested();
-                if (fsResult is StreamResult streamRes)
+                // Only a disconnect or Pause cancels these lease-independent operations.
+                cancel.ThrowIfCancellationRequested();
+                var output = await desktop.ExecuteAsync(command, cancel).WaitAsync(cancel);
+                await using var stream = output as StreamResult;
+                cancel.ThrowIfCancellationRequested();
+                if (stream != null)
                 {
-                    await using (streamRes)
-                    {
-                        response.ContentType = streamRes.ContentType;
-                        if (streamRes.ContentLength is long len) response.ContentLength = len;
-                        await streamRes.Stream.CopyToAsync(response.Body, 65536, fsCancel);
-                    }
+                    response.ContentType = stream.ContentType;
+                    if (stream.ContentLength is long len) response.ContentLength = len;
+                    await stream.Stream.CopyToAsync(response.Body, 65536, cancel);
                 }
-                else if (fsResult is BinaryResult bin)
+                else if (output is BinaryResult bin)
                 {
                     response.ContentType = bin.ContentType;
                     response.ContentLength = bin.Data.Length;
-                    await response.Body.WriteAsync(bin.Data, fsCancel);
+                    await response.Body.WriteAsync(bin.Data, cancel);
                 }
-                else await response.WriteAsJsonAsync(fsResult, Json, fsCancel);
+                else await response.WriteAsJsonAsync(output, Json, cancel);
                 return;
             }
 
-            // The request deadline includes time spent waiting for the user.
-            // Expiring one request does not release the foreground session.
             var result = await foreground.ExecuteAsync(desktop, command, leaseId, cancel, start);
             var remaining = ReportRemaining();
             if (result is byte[] png)
@@ -313,9 +299,12 @@ public sealed class Server : IAsyncDisposable
                 Microsoft.AspNetCore.Http.BadHttpRequestException e => new ApiError(e.StatusCode, "Invalid HTTP request or body too large."),
                 JsonException => ApiError.Bad("Invalid JSON body, missing fields or unexpected properties."),
                 OperationCanceledException when active.IsCancellationRequested => new ApiError(503, "Desktop access is paused."),
-                OperationCanceledException => new ApiError(503, "The operation timed out. Check desktop state before retrying."),
+                OperationCanceledException when owner?.Lifetime.IsCancellationRequested == true => ForegroundGate.Ended(owner),
+                OperationCanceledException => new ApiError(503, "The operation was canceled. Check desktop state before retrying."),
                 _ => new ApiError(500, "The desktop operation failed.")
             };
+            // A canceled download can have declared the file size before sending any bytes.
+            response.ContentLength = null;
             response.StatusCode = error.Status;
             object payload = error.Code != null && error.Reason != null
                 ? new { error = error.Message, code = error.Code, reason = error.Reason, comment = error.Comment }

@@ -78,28 +78,49 @@ internal static class Capture
         }
     }
 
-    internal static async Task<byte[]> TakeAsync(Screenshot request, CancellationToken cancel)
+    private static async Task<SoftwareBitmap> FirstFrameAsync(Screenshot request, CancellationToken cancel)
     {
         if (!GraphicsCaptureSession.IsSupported()) throw ApiError.Conflict("Screen capture unavailable.");
         var item = Target(request);
-        var size = item.Size;
-        if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > 50_000_000)
-            throw ApiError.Conflict("Invalid or oversized capture target.");
-        using var device = Device();
-        using var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
-            DirectXPixelFormat.B8G8R8A8UIntNormalized, 1, size);
-        using var session = pool.CreateCaptureSession(item);
-        session.IsCursorCaptureEnabled = request.Cursor;
-        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        pool.FrameArrived += (_, _) => arrived.TrySetResult();
-        cancel.ThrowIfCancellationRequested();
-        session.StartCapture();
-        try { await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel); }
-        catch (TimeoutException) { throw ApiError.Conflict("No frame received. Check that the window is visible."); }
-        using var frame = pool.TryGetNextFrame() ?? throw ApiError.Conflict("No frame available.");
-        if (frame.ContentSize.Width != size.Width || frame.ContentSize.Height != size.Height)
-            throw ApiError.Conflict("Target resized during capture. Try again.");
-        using var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask(cancel);
+        // Either callback may arrive during setup or teardown. Only the first
+        // signal wins, and neither callback touches disposable capture resources.
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(GraphicsCaptureItem sender, object args) => arrived.TrySetResult(false);
+        void OnFrame(Direct3D11CaptureFramePool sender, object args) => arrived.TrySetResult(true);
+
+        item.Closed += OnClosed;
+        try
+        {
+            var size = item.Size;
+            if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > 50_000_000)
+                throw ApiError.Conflict("Invalid or oversized capture target.");
+            using var device = Device();
+            using var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(device,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized, 1, size);
+            using var session = pool.CreateCaptureSession(item);
+            session.IsCursorCaptureEnabled = request.Cursor;
+            pool.FrameArrived += OnFrame;
+            try
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (!arrived.Task.IsCompleted) session.StartCapture();
+                if (!await arrived.Task.WaitAsync(cancel))
+                    throw ApiError.Conflict("Capture target closed before the first frame.");
+            }
+            finally { pool.FrameArrived -= OnFrame; }
+
+            cancel.ThrowIfCancellationRequested();
+            using var frame = pool.TryGetNextFrame() ?? throw ApiError.Conflict("No frame available.");
+            if (frame.ContentSize.Width != size.Width || frame.ContentSize.Height != size.Height)
+                throw ApiError.Conflict("Target resized during capture. Try again.");
+            return await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask(cancel);
+        }
+        finally { item.Closed -= OnClosed; }
+    }
+
+    internal static async Task<byte[]> TakeAsync(Screenshot request, CancellationToken cancel)
+    {
+        using var bitmap = await FirstFrameAsync(request, cancel);
         using var stream = new InMemoryRandomAccessStream();
         var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream).AsTask(cancel);
         encoder.SetSoftwareBitmap(bitmap);

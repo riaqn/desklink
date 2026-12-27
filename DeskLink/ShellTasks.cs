@@ -62,8 +62,9 @@ internal static class ShellTasks
             try
             {
                 await job.WaitForExitAsync(cancel);
-                try { await Task.WhenAll(outTask, errTask).WaitAsync(TimeSpan.FromMilliseconds(500), cancel); }
-                catch (TimeoutException) { }
+                // A descendant can still be writing to an inherited pipe after PowerShell exits.
+                await Task.WhenAll(outTask, errTask).WaitAsync(cancel);
+                cancel.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException)
             {
@@ -81,8 +82,8 @@ internal static class ShellTasks
             {
                 shell,
                 exitCode = job.ExitCode,
-                stdout = stdout.Text(),
-                stderr = stderr.Text(),
+                stdout = stdout.Text,
+                stderr = stderr.Text,
                 truncated = stdout.Truncated || stderr.Truncated
             };
         }
@@ -90,12 +91,10 @@ internal static class ShellTasks
 
     private sealed class StreamCapture(int cap)
     {
-        private readonly Lock sync = new();
         private readonly StringBuilder buffer = new();
-        private bool truncated;
 
-        public bool Truncated { get { lock (sync) return truncated; } }
-        public string Text() { lock (sync) return buffer.ToString().TrimEnd(); }
+        public bool Truncated { get; private set; }
+        public string Text => buffer.ToString().TrimEnd();
 
         public async Task ReadAsync(StreamReader reader, CancellationToken cancel)
         {
@@ -104,16 +103,12 @@ internal static class ShellTasks
             {
                 while (await reader.ReadAsync(chunk.AsMemory(), cancel) is var count && count > 0)
                 {
-                    lock (sync)
-                    {
-                        var take = Math.Min(cap - buffer.Length, count);
-                        if (take > 0) buffer.Append(chunk, 0, take);
-                        truncated |= count != take;
-                    }
+                    var take = Math.Min(cap - buffer.Length, count);
+                    if (take > 0) buffer.Append(chunk, 0, take);
+                    Truncated |= count != take;
                 }
             }
-            catch (OperationCanceledException) { }
-            catch (IOException) { }
+            catch (IOException) { Truncated = true; }
         }
     }
 }

@@ -1,19 +1,22 @@
 # Run in Windows PowerShell with DeskLink running on localhost. No admin rights needed.
 [CmdletBinding()]
-param([ValidateRange(1, 65535)][int]$Port = 47831)
+param(
+    [ValidateRange(1, 65535)][int]$Port = 47831,
+    [ValidateRange(0, 2147483647)][int]$TimeoutSeconds = 0
+)
 $ErrorActionPreference = 'Stop'
 $base = "http://127.0.0.1:$Port/v1"
 $secure = Read-Host 'Paste the token from the DeskLink tray menu' -AsSecureString
 $headers = @{Authorization = 'Bearer ' + [Net.NetworkCredential]::new('', $secure).Password}
 
 function Read-DeskLink([string]$Path) {
-    Invoke-RestMethod -Uri "$base/$Path" -Headers $headers -TimeoutSec 25 -UseBasicParsing
+    Invoke-RestMethod -Uri "$base/$Path" -Headers $headers -TimeoutSec $TimeoutSeconds -UseBasicParsing
 }
 function Send-DeskLink([string]$Path, [hashtable]$Payload = $null, [hashtable]$RequestHeaders = $headers) {
     if ($null -eq $Payload) {
-        Invoke-RestMethod -Method Post -Uri "$base/$Path" -Headers $RequestHeaders -TimeoutSec 25 -UseBasicParsing
+        Invoke-RestMethod -Method Post -Uri "$base/$Path" -Headers $RequestHeaders -TimeoutSec $TimeoutSeconds -UseBasicParsing
     } else {
-        Invoke-RestMethod -Method Post -Uri "$base/$Path" -Headers $RequestHeaders -ContentType 'application/json' -Body ($Payload | ConvertTo-Json -Compress) -TimeoutSec 25 -UseBasicParsing
+        Invoke-RestMethod -Method Post -Uri "$base/$Path" -Headers $RequestHeaders -ContentType 'application/json' -Body ($Payload | ConvertTo-Json -Compress) -TimeoutSec $TimeoutSeconds -UseBasicParsing
     }
 }
 function Find-DeskLinkControl($Node, [string]$Type) {
@@ -22,6 +25,15 @@ function Find-DeskLinkControl($Node, [string]$Type) {
         $hit = Find-DeskLinkControl $child $Type
         if ($hit) { return $hit }
     }
+}
+function Wait-DeskLinkWindow([scriptblock]$Match) {
+    # Each read requires our lease. Expiry or takeover ends the wait.
+    while ($fixture.State -in 'NotStarted', 'Running') {
+        $window = (Read-DeskLink 'user32/windows').windows | Where-Object -FilterScript $Match | Select-Object -First 1
+        if ($window) { return $window }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Fixture stopped before the expected window state ($($fixture.State))"
 }
 
 $fg = Read-DeskLink 'foreground'
@@ -83,15 +95,10 @@ try {
     if (-not $fgAfter.held -or -not $fgAfter.owned -or $fgAfter.preempted -or $fgAfter.leaseId) {
         throw 'Unexpected lease status after own mouse move'
     }
-    $window = $null
-    for ($i = 0; $i -lt 50 -and -not $window; $i++) {
-        Start-Sleep -Milliseconds 200
-        $window = (Read-DeskLink "user32/windows").windows | Where-Object { $_.title -eq $title }
-    }
-    if (-not $window) { throw 'Fixture window not found' }
+    $window = Wait-DeskLinkWindow { $_.title -eq $title }
     $id = $window.window
     Write-Host 'PASS lease ownership, display and window enumeration'
-    $image = Invoke-WebRequest -Uri "$base/wgc/screenshot?window=$id&cursor=false" -Headers $headers -UseBasicParsing -TimeoutSec 25
+    $image = Invoke-WebRequest -Uri "$base/wgc/screenshot?window=$id&cursor=false" -Headers $headers -UseBasicParsing -TimeoutSec $TimeoutSeconds
     if ($image.Headers['Content-Type'] -ne 'image/png' -or $image.RawContentLength -lt 100) { throw 'Invalid PNG response' }
     $pngSeconds = @($image.Headers['X-DeskLink-Remaining-Seconds'])[0]
     if ([int]$pngSeconds -le 0) { throw 'Missing lease time on PNG' }
@@ -107,9 +114,7 @@ try {
     if ($result.text.TrimEnd() -ne 'DeskLink test' -or $result.remainingSeconds -le 0) { throw 'Invalid UIA readback' }
     Write-Host 'PASS UI Automation tree, setValue and read'
     $null = Send-DeskLink "user32/windows/action" @{window=$id; action='minimize'}
-    Start-Sleep -Milliseconds 600
-    $after = (Read-DeskLink "user32/windows").windows | Where-Object { $_.window -eq $id }
-    if (-not $after.minimized) { throw 'Window was not minimized' }
+    $null = Wait-DeskLinkWindow { $_.window -eq $id -and $_.minimized }
     Write-Host 'PASS user32 window control'
     $released = Send-DeskLink 'foreground/release'
     if ($released.held -ne $false -or $released.remainingSeconds -ne 0) { throw 'Lease release failed' }

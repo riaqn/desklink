@@ -192,6 +192,7 @@ await using (var api = new Server(settings, backend, gate))
     await Expect(client.GetAsync("/v1/wgc/screenshot?window=8&display=1"), 400, "conflicting screenshot targets");
     await Expect(client.GetAsync("/v1/wgc/screenshot?foreground=true&display=0"), 400, "conflicting foreground+display");
     await Expect(client.GetAsync("/v1/wgc/screenshot?cursor=maybe"), 400, "invalid cursor bool");
+    await Expect(client.GetAsync("/v1/wgc/screenshot?timeoutSeconds=10"), 400, "capture timeout belongs to the HTTP client");
     await Expect(client.GetAsync("/v1/uia/tree?window=2&window=3"), 400, "duplicate query");
     await Expect(client.PostAsync("/v1/user32/input/text", new StringContent("hello")), 415, "media type");
     await Expect(client.PostAsJsonAsync("/v1/user32/input/text", new { value = "hi" }), 400, "unknown field");
@@ -360,6 +361,11 @@ await using (var api = new Server(settings, backend, gate))
     }
     backend.BeforeSuccess = () => clock.Advance(TimeSpan.FromSeconds(2));
     await Gui(OwnerGet("/v1/user32/windows"), "user32 windows");
+    backend.BeforeSuccess = () => throw new OperationCanceledException();
+    var canceledCall = (await Expect(OwnerGet("/v1/uia/focused"), 503, "provider cancellation"))!.Value;
+    Check(canceledCall.GetProperty("error").GetString()!.Contains("canceled") &&
+        canceledCall.GetProperty("remainingSeconds").GetInt32() == int.MaxValue - 2,
+        "provider cancellation preserves the lease and reports cancellation");
     backend.BeforeSuccess = null;
     await Gui(OwnerGet("/v1/user32/displays"), "user32 displays");
     await Gui(OwnerGet("/v1/uia/focused"), "uia focused");
@@ -695,12 +701,11 @@ await using (var api = new Server(settings, backend, gate))
             "release drops waiting actions without reporting a user interruption");
     }
 
-    // Kestrel sends 100 Continue on the first body read. This lets us
-    // change the hold during parsing without relying on a sleep.
-    foreach (var (path, body) in new[] {
-        ("/v1/user32/input/text", """{"text":"stale"}"""),
-        (acquirePath, """{"intent":"stale","seconds":10}"""),
-        (extendPath, """{"seconds":10}""") })
+    // Kestrel sends 100 Continue on the first body read. Withhold the body
+    // until the old lease ends and require a response without sending another byte.
+    foreach (var (path, ending) in new[] {
+        ("/v1/user32/input/text", "expiry"), (acquirePath, "release"),
+        (tryPath, "takeover"), (extendPath, "expiry") })
     {
         await Acquire("hold before delayed POST");
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -709,16 +714,17 @@ await using (var api = new Server(settings, backend, gate))
         using var stream = socket.GetStream();
         using var reader = new StreamReader(stream);
         var headers = $"POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {secret}\r\n" +
-            $"X-DeskLink-Lease: {leaseId}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nExpect: 100-continue\r\n\r\n";
+            $"X-DeskLink-Lease: {leaseId}\r\nContent-Type: application/json\r\nContent-Length: 32\r\nExpect: 100-continue\r\n\r\n";
         await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(headers), limit.Token);
         Check(await reader.ReadLineAsync(limit.Token) == "HTTP/1.1 100 Continue" &&
             await reader.ReadLineAsync(limit.Token) == "", "server is waiting for the POST body");
-        await Expect(OwnerPost(releasePath), 200, "release during POST");
+        if (ending == "expiry") clock.Advance(TimeSpan.FromSeconds(60));
+        else if (ending == "takeover") gate.Preempt("keyboard");
+        else await Expect(OwnerPost(releasePath), 200, "release during POST");
         await Acquire("reacquire during POST", "新任务");
-        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(body), limit.Token);
         Check((await reader.ReadLineAsync(limit.Token))?.StartsWith("HTTP/1.1 409 ") == true &&
             host.Intent == "新任务" && backend.Last is TypeText("drain"),
-            $"delayed {path} cannot act on a later hold");
+            $"{ending} ends a pending {path} body read without affecting the next lease");
         await Expect(OwnerPost(releasePath), 200, "release after delayed POST");
     }
 }
@@ -767,6 +773,25 @@ await using (var api = new Server(settings, backend, gate))
     {
         Check(ex.Status == 409 && ex.Code == "foreground_preempted" && banner.Acquires == 3,
             "takeover ends the waiting acquisition without another activation");
+    }
+}
+
+// The final byte of an extension may arrive just as the old lease ends.
+foreach (var takeover in new[] { false, true })
+{
+    var time = new ManualTimeProvider();
+    var local = new ForegroundGate(timeProvider: time);
+    var old = await local.AcquireAsync("old", 10, null, default);
+    var start = local.Capture();
+    if (takeover) local.Deny(local.Intervene(start.Current!.Generation, "mouse")!, "stop");
+    else time.Advance(TimeSpan.FromSeconds(10));
+    var next = await local.AcquireAsync("new", 20, null, default);
+    try { local.Extend(old.LeaseId, 5, default, start); throw new Exception("stale extension succeeded"); }
+    catch (ApiError e)
+    {
+        Check(e.Status == 409 && local.RemainingSeconds(next.LeaseId) == 20 &&
+            (takeover ? e is { Code: "foreground_preempted", Reason: "mouse", Comment: "stop" } : e.Code == "lease_expired"),
+            $"late extension reports how its original lease ended (takeover={takeover})");
     }
 }
 
@@ -996,31 +1021,31 @@ foreach (var takeover in new[] { false, true })
     var local = new ForegroundGate();
     var watch = new ForegroundGate.Watch();
     var leaseId = (await local.AcquireAsync("检查", 60, watch, default)).LeaseId;
-    using var timeout = new CancellationTokenSource();
-    var result = local.ExecuteAsync(desktop, new TypeText("wait"), leaseId, timeout.Token);
+    using var abort = new CancellationTokenSource();
+    var result = local.ExecuteAsync(desktop, new TypeText("wait"), leaseId, abort.Token);
     var decision = local.Intervene(1, "keyboard")!;
-    timeout.Cancel();
-    try { await result.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("timed-out work succeeded"); }
-    catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+    abort.Cancel();
+    try { await result.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("canceled work succeeded"); }
+    catch (OperationCanceledException) when (abort.IsCancellationRequested) { }
     await decision.Ready.WaitAsync(TimeSpan.FromSeconds(2));
     Check(desktop.WaitToken.IsCancellationRequested && !watch.End.Task.IsCompleted && !decision.IsFinished,
-        "request deadline cancels the worker but keeps the decision and subscription alive");
+        "caller cancellation stops the worker but keeps the decision and subscription alive");
 
-    using var expired = new CancellationTokenSource();
-    var queued = local.ExecuteAsync(desktop, new TypeText("drain"), leaseId, expired.Token);
-    expired.Cancel();
-    try { await queued.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("expired action succeeded"); }
-    catch (OperationCanceledException) when (expired.IsCancellationRequested) { }
+    using var cancelQueued = new CancellationTokenSource();
+    var queued = local.ExecuteAsync(desktop, new TypeText("drain"), leaseId, cancelQueued.Token);
+    cancelQueued.Cancel();
+    try { await queued.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("canceled action succeeded"); }
+    catch (OperationCanceledException) when (cancelQueued.IsCancellationRequested) { }
     var next = local.ExecuteAsync(desktop, new ListWindows(), leaseId, default);
     Check(!next.IsCompleted && desktop.Executions == 0, "a new request still waits on the same decision");
     local.Continue(decision);
     await next.WaitAsync(TimeSpan.FromSeconds(2));
     Check(desktop.Last is ListWindows && desktop.Executions == 0 && !watch.End.Task.IsCompleted,
-        "Continue uses the same hold without replaying the expired request");
+        "Continue uses the same hold without replaying the canceled request");
     local.Deny(local.Intervene(1, "mouse")!, "请停止");
     var notification = await watch.End.Task.WaitAsync(TimeSpan.FromSeconds(2));
     Check(notification.Event == "preempted" && notification.Takeover?.Comment == "请停止",
-        "a later takeover reaches the original subscriber after a request timeout");
+        "a later takeover reaches the original subscriber after request cancellation");
 }
 
 // PowerShell and file transfer work without a foreground lease on a non-loopback listener.
@@ -1098,7 +1123,19 @@ await using (var server = new Server(lan, backend))
         new { command = "echo hi", extra = 1 } })
         Check((await client.PostAsJsonAsync("/v1/powershell", invalid)).StatusCode == HttpStatusCode.BadRequest, "reject invalid shell request");
 
-    server.Pause();
+    foreach (var path in new[] { @"C:\wait.bin", @"C:\slow-stream.bin" })
+    {
+        server.Resume();
+        backend.ResetWait();
+        var pendingRead = client.GetAsync("/v1/fs?path=" + Uri.EscapeDataString(path));
+        await backend.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        server.Pause();
+        await backend.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var interrupted = await pendingRead.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(interrupted.StatusCode == HttpStatusCode.ServiceUnavailable &&
+            (await interrupted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString() == "Desktop access is paused.",
+            $"pause before the first byte returns a complete JSON error for {path}");
+    }
     Check((await client.PostAsJsonAsync("/v1/powershell", new { command = "whoami" })).StatusCode == HttpStatusCode.ServiceUnavailable, "pause blocks shell");
 }
 
@@ -1171,7 +1208,7 @@ sealed class TestDesktop : IDesktop
             Started.TrySetResult();
             await Continue.Task;
         }
-        if (command is TypeText("wait") or RunShellCommand("wait", _))
+        if (command is TypeText("wait") or RunShellCommand("wait", _) or ReadFileCommand(@"C:\wait.bin"))
         {
             WaitToken = cancel;
             Started.TrySetResult();
@@ -1179,6 +1216,8 @@ sealed class TestDesktop : IDesktop
             catch (OperationCanceledException) { Canceled.TrySetResult(); throw; }
         }
         if (command is Screenshot) return new byte[] { 137, 80, 78, 71 };
+        if (command is ReadFileCommand(@"C:\slow-stream.bin"))
+            return new StreamResult("application/octet-stream", new WaitingStream(Started, Canceled), 4096);
         if (command is ReadFileCommand(@"C:\big.bin"))
             return new StreamResult("application/octet-stream", new ZeroStream(26L * 1024 * 1024), 26L * 1024 * 1024);
         if (command is ReadFileCommand)
@@ -1200,6 +1239,16 @@ sealed class TestDesktop : IDesktop
         }
         BeforeSuccess?.Invoke();
         return new { ok = true };
+    }
+}
+
+sealed class WaitingStream(TaskCompletionSource started, TaskCompletionSource canceled) : MemoryStream
+{
+    public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+    {
+        started.TrySetResult();
+        try { await Task.Delay(Timeout.Infinite, cancellationToken); }
+        catch (OperationCanceledException) { canceled.TrySetResult(); throw; }
     }
 }
 
