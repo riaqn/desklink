@@ -1,6 +1,8 @@
 # DeskLink 1.5 for Windows 11
 
-DeskLink gives an authenticated agent access to your current Windows desktop and shell through a small HTTP API grouped by upstream Windows control port. The app lives in the notification area. It has no console or main window.
+DeskLink is a Windows tray app that gives authenticated clients access to the current desktop and shell over HTTP. Any client that implements the [HTTP API](Api/openapi.json) can use it.
+
+[中文使用说明](使用说明.md) · [Build from source](#verification-and-source-builds)
 
 ## Start here
 
@@ -59,7 +61,7 @@ To suspend all API access, use **Pause access** in the tray.
 
 ## HTTP API (grouped by upstream control port)
 
-An OpenAPI 3.1 definition is included in `openapi.json` and served at `GET /v1/openapi.json`.
+The app embeds [the OpenAPI 3.1 definition](Api/openapi.json) and serves it at `GET /v1/openapi.json`.
 
 | Port | Method and path | Lease header | Description |
 |---|---|:---:|---|
@@ -92,7 +94,7 @@ Shell and file access is enabled by default (**Enable shell (PowerShell/cmd/pwsh
 
 ## Verification and source builds
 
-The source project uses the .NET 10 SDK.
+Run these commands from the repository root with the .NET 10 SDK. The automated tests use a simulated desktop and run on Linux or Windows. The tray app requires Windows 11.
 
 ```sh
 dotnet build DeskLink.slnx -c Release
