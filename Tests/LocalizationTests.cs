@@ -29,14 +29,18 @@ internal static class LocalizationTests
                 (3600, "1小时"), (3605, "1小时5秒"), (3720, "1小时2分钟"), (3723, "1小时2分3秒"),
                 (86400, "24小时"), (int.MaxValue, "596523小时14分7秒")
             })
-                check(BannerText.Format(new("Atlas", "检查打印机"), seconds) == $"Atlas 正在操作电脑：检查打印机 · 还需 {time}",
+                check(ForegroundText.Banner(new("Atlas", "检查打印机"), seconds) == $"Atlas 正在操作电脑：检查打印机 · 还需 {time}",
                     $"Chinese countdown {time}");
-            check(BannerText.Format(new("助手甲", "正在 检查打印机"), 330) == "助手甲 正在操作电脑：检查打印机 · 还需 5分30秒",
+            var task = new ForegroundTask("助手甲", "正在 检查打印机");
+            check(ForegroundText.Banner(task, 330) == "助手甲 正在操作电脑：检查打印机 · 还需 5分30秒",
                 "Chinese banner uses the supplied name and avoids repeating 正在");
-            check(BannerText.Format(new("Atlas", "检查打印机"), 330, restoring: true) == "1 秒后继续操作",
+            check(ForegroundText.Banner(new("Atlas", "检查打印机"), 330, restoring: true) == "1 秒后继续操作",
                 "Chinese cooldown is independent of the lease");
-            check(Strings.SettingsMenu == "设置…" && Strings.Exit == "退出" && Strings.ContinueButton == "让 AI 继续操作",
-                "Chinese tray and interruption dialog");
+            check(Strings.SettingsMenu == "设置…" && Strings.Exit == "退出", "Chinese tray");
+            check(ForegroundText.Interruption(task) == ("已暂停 助手甲 对电脑的操作", "正在 检查打印机"),
+                "Chinese interruption dialog preserves the agent name and full intent including 正在");
+            check(Strings.TaskLabel == "当前任务：" && Strings.ContinueButton == "继续任务" && Strings.TakeOverButton == "接管电脑",
+                "Chinese interruption dialog labels");
             CheckTrayTooltip(check, "正在监听", "离线");
             check(Strings.StartAtSignIn == "登录时自动启动 DeskLink" && Strings.Apply == "应用",
                 "Chinese startup setting and apply button");
@@ -44,20 +48,25 @@ internal static class LocalizationTests
                 "Chinese settings actions");
             CheckValidation(check);
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-TW");
-            check(Strings.TakeOverButton == "停止 AI 操作并接管电脑", "regional Chinese falls back to zh");
+            check(ForegroundText.Interruption(new("DeskChat", "检查")).Heading == "已暂停 DeskChat 对电脑的操作" &&
+                Strings.TakeOverButton == "接管电脑",
+                "regional Chinese falls back to zh");
 
             // qaa is a private-use language code with no DeskLink translation.
             foreach (var language in new[] { "en-US", "qaa", "" })
             {
                 CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
-                check(Strings.SettingsMenu == "Settings…" && Strings.Exit == "Exit" && Strings.ContinueButton == "Let AI continue",
-                    $"English UI for '{language}'");
-                check(BannerText.Format(new("Atlas", "Check printer"), 3723) == "Atlas is using this PC · Check printer · 1h 2m 3s left",
+                check(Strings.SettingsMenu == "Settings…" && Strings.Exit == "Exit", $"English tray for '{language}'");
+                check(ForegroundText.Interruption(new("R&D {2}", "Check {0}")) == ("Desktop control paused for R&D {2}", "Check {0}"),
+                    $"English interruption dialog preserves the name and intent literally for '{language}'");
+                check(Strings.TaskLabel == "Current task:" && Strings.ContinueButton == "Resume task" && Strings.TakeOverButton == "Take over",
+                    $"English interruption dialog labels for '{language}'");
+                check(ForegroundText.Banner(new("Atlas", "Check printer"), 3723) == "Atlas is using this PC · Check printer · 1h 2m 3s left",
                     $"English countdown for '{language}'");
             }
-            check(BannerText.Format(new("R&D {2}", "正在检查 {0}"), 5) == "R&D {2} is using this PC · 正在检查 {0} · 5s left",
+            check(ForegroundText.Banner(new("R&D {2}", "正在检查 {0}"), 5) == "R&D {2} is using this PC · 正在检查 {0} · 5s left",
                 "English UI preserves the name and intent literally");
-            check(BannerText.Format(new("Atlas", "Check"), 120, restoring: true) == "Resuming in 1 second",
+            check(ForegroundText.Banner(new("Atlas", "Check"), 120, restoring: true) == "Resuming in 1 second",
                 "English cooldown is independent of the lease");
             CheckTrayTooltip(check, "Listening", "Offline");
             check(Strings.StartAtSignIn == "Start DeskLink when I sign in" && Strings.Apply == "Apply",

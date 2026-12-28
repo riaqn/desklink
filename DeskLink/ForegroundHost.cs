@@ -374,7 +374,7 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             RenderText();
         }
 
-        private void RenderText() => task.Text = BannerText.Format(banner, remaining, restoring);
+        private void RenderText() => task.Text = ForegroundText.Banner(banner, remaining, restoring);
 
         protected override void PositionForCurrentDpi()
         {

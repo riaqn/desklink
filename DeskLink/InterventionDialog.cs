@@ -1,3 +1,5 @@
+using DeskLink.Api;
+
 namespace DeskLink;
 
 internal enum InterventionChoice { Deny, Continue, AutoContinue }
@@ -85,7 +87,7 @@ internal sealed class InterventionDialog : Form
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 
-    internal InterventionDialog(string task)
+    internal InterventionDialog(ForegroundTask task)
     {
         SuspendLayout();
         Text = Strings.InterventionTitle;
@@ -105,12 +107,15 @@ internal sealed class InterventionDialog : Form
             FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Fill
         };
         Controls.Add(layout);
+        var text = ForegroundText.Interruption(task);
         var headingFont = new Font(Font.FontFamily, 11.5f, FontStyle.Bold);
         var heading = new Label
         {
-            Text = Strings.PausedHeading, AutoSize = true, Margin = new Padding(0, 0, 0, 12),
+            Text = text.Heading, UseMnemonic = false,
+            AutoSize = true, MaximumSize = new Size(388, 0), Margin = new Padding(0, 0, 0, 12),
             Font = headingFont
         };
+        AccessibleDescription = heading.Text;
         heading.Disposed += (_, _) => headingFont.Dispose();
         layout.Controls.Add(heading);
         var taskRow = new FlowLayoutPanel
@@ -125,7 +130,7 @@ internal sealed class InterventionDialog : Form
         var intentFont = new Font(Font, FontStyle.Bold);
         intent.Font = intentFont;
         intent.Disposed += (_, _) => intentFont.Dispose();
-        intent.Text = task;
+        intent.Text = text.Intent;
         taskRow.Controls.Add(intent);
         layout.Controls.Add(taskRow);
         layout.Controls.Add(resume);

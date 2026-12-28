@@ -96,16 +96,17 @@
     <value>DeskLink · Desktop control</value>
   </data>
   <data name="PausedHeading" xml:space="preserve">
-    <value>AI control is paused</value>
+    <value>Desktop control paused for {0}</value>
+    <comment>{0} = agent name</comment>
   </data>
   <data name="TaskLabel" xml:space="preserve">
     <value>Current task:</value>
   </data>
   <data name="ContinueButton" xml:space="preserve">
-    <value>Let AI continue</value>
+    <value>Resume task</value>
   </data>
   <data name="TakeOverButton" xml:space="preserve">
-    <value>Stop AI and take over</value>
+    <value>Take over</value>
   </data>
   <data name="TakeoverReason" xml:space="preserve">
     <value>Reason (optional)</value>

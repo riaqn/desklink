@@ -40,11 +40,13 @@ To replace a leaked token, choose **Generate new token** before saving. Click **
 
 ## Take back control
 
-Move the mouse, click, scroll or press a key. DeskLink pauses desktop actions and opens a dialog. If an action is still pending after four seconds, you regain control directly.
+Move the mouse, click, scroll or press a key. DeskLink pauses desktop actions and shows the assistant’s name and full task description in a dialog. If an action is still pending after four seconds, you regain control directly.
 
-- Choose **Stop AI and take over** to use the PC yourself. You can include a reason.
+- Choose **Take over** to use the PC yourself. You can include a reason.
 - Press **Esc** while the dialog is open to take over without sending a reason. If Esc opened the dialog, release it and press it again.
-- Choose **Let AI continue** and release any keys or mouse buttons. The task resumes after one second.
+- Choose **Resume task** and release any keys or mouse buttons. The task resumes after one second.
+
+The v2.0.0 ZIP calls the assistant “AI” and labels the buttons **Stop AI and take over** and **Let AI continue**.
 
 **If you leave the dialog untouched for 10 seconds, the assistant resumes automatically.** Any new mouse or keyboard input cancels that countdown. The assistant's time keeps running while you decide. You regain control if time runs out or you switch away from the dialog.
 

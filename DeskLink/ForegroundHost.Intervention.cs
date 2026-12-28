@@ -57,7 +57,7 @@ internal sealed partial class ForegroundHost
             }
             if (decision.IsFinished || currentTask == null || !WindowManager.GetCursorPos(out var cursor)) return;
             // Prepare the dialog before replacing the banners with shades.
-            form = new InterventionDialog(currentTask.Intent);
+            form = new InterventionDialog(currentTask);
             SetWindowDisplayAffinity(form.Handle, WdaExcludeFromCapture);
             if (decision.IsFinished) return;
             foreach (var banner in overlays) banner.SetPaused(true);

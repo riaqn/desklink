@@ -692,11 +692,11 @@
               "properties": {
                 "name": {
                   "type": "string", "minLength": 1, "maxLength": 120,
-                  "description": "Agent name shown on every monitor. Only the lease ID determines ownership."
+                  "description": "Agent name shown in the banner on every monitor and in the interruption dialog. Only the lease ID determines ownership."
                 },
                 "intent": {
                   "type": "string", "minLength": 1, "maxLength": 120,
-                  "description": "Describe the task for the user at the PC. The banner shows this text with the remaining time."
+                  "description": "Describe the task for the user at the PC. The banner shows the task with the remaining time. The interruption dialog shows the full intent."
                 },
                 "seconds": { "$ref": "#/components/schemas/Seconds" }
               }

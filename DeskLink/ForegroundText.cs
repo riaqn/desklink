@@ -2,14 +2,17 @@ using DeskLink.Api;
 
 namespace DeskLink;
 
-internal static class BannerText
+internal static class ForegroundText
 {
-    internal static string Format(ForegroundTask task, int seconds, bool restoring = false)
+    internal static (string Heading, string Intent) Interruption(ForegroundTask task) =>
+        (string.Format(Strings.PausedHeading, task.Name), task.Intent);
+
+    internal static string Banner(ForegroundTask task, int seconds, bool restoring = false)
     {
         // The one-second cooldown is independent of the remaining lease.
         if (restoring) return Strings.ResumeBanner;
 
-        // The dialog always shows the original intent.
+        // Only the banner can omit a prefix already present in its template.
         var intent = task.Intent;
         var prefix = Strings.RedundantTaskPrefix;
         if (prefix.Length > 0 && intent.Length > prefix.Length && intent.StartsWith(prefix, StringComparison.Ordinal))

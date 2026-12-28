@@ -6,7 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="../Api/Api.csproj" />
     <ProjectReference Include="../Localization/Localization.csproj" />
-    <Compile Include="../DeskLink/BannerText.cs" Link="BannerText.cs" />
+    <Compile Include="../DeskLink/ForegroundText.cs" Link="ForegroundText.cs" />
     <Compile Include="../DeskLink/UiErrors.cs" Link="UiErrors.cs" />
     <Compile Include="../DeskLink/SettingsEdit.cs" Link="SettingsEdit.cs" />
     <Compile Include="../DeskLink/StartupRegistration.cs" Link="StartupRegistration.cs" />
