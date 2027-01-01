@@ -9,7 +9,6 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
     private const int WhMouseLl = 14;
     private const uint LlmhfInjected = 0x01;
     private const uint LlkhfInjected = 0x10;
-    private const uint LlkhfAltDown = 0x20;
     private const uint LlkhfUp = 0x80;
     private const uint WdaExcludeFromCapture = 0x11;
 
@@ -209,7 +208,16 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
             {
                 bool pressed = (uint)wParam is 0x0201 or 0x0204 or 0x0207 or 0x020B; // left, right, middle or X
                 if (InterceptInput("mouse", pressed, out var active)) return 1;
-                active?.Presses.ObserveMouse((uint)wParam, info.MouseData);
+                if (active != null)
+                {
+                    // Scrolling can affect an inactive window. Only the guard
+                    // thread owns the dialog, its menus and the shades.
+                    if ((uint)wParam is 0x020A or 0x020E) return 1;
+                    if (pressed && intervention is { } pending &&
+                        !WindowManager.SameThreadAt(new Point(info.Pt.X, info.Pt.Y), active.Handle))
+                        gate!.Deny(pending);
+                    else active.Presses.ObserveMouse((uint)wParam, info.MouseData);
+                }
             }
         }
         return CallNextHookEx(mouseHook, code, wParam, lParam);
@@ -231,8 +239,12 @@ internal sealed partial class ForegroundHost : IForegroundHost, IDisposable
                     // Observe even blocked presses during setup and cooldown.
                     if (escape.Intercept(up, gate!, active == null ? null : intervention)) return 1;
                 }
-                else if (active != null && !active.Presses.AllowKey(info.VkCode, up,
-                    active.HasForeground, (info.Flags & LlkhfAltDown) != 0)) return 1;
+                else if (active != null)
+                {
+                    bool focused = active.HasForeground;
+                    if (!up && InterventionKeys.TakesOver(info.VkCode, focused)) gate!.Deny(intervention!);
+                    else if (!active.Presses.AllowKey(info.VkCode, up, focused)) return 1;
+                }
                 if (blocked) return 1;
             }
         }

@@ -48,7 +48,13 @@ Move the mouse, click, scroll or press a key. DeskLink pauses desktop actions an
 
 The v2.0.0 ZIP calls the assistant “AI” and labels the buttons **Stop AI and take over** and **Let AI continue**.
 
-**If you leave the dialog untouched for 10 seconds, the assistant resumes automatically.** Any new mouse or keyboard input cancels that countdown. The assistant's time keeps running while you decide. You regain control if time runs out or you switch away from the dialog.
+**If you leave the dialog untouched for 10 seconds, the assistant resumes automatically.** Any new mouse or keyboard input cancels that countdown. The assistant’s time keeps running while you decide.
+
+DeskLink asks Windows to keep the dialog in front. **If the dialog loses focus, you take over immediately.** Returning to the dialog cannot undo a takeover.
+
+You also take over if a click reaches another app, you press a Windows, browser or media key, or the assistant’s time runs out. If the dialog hasn’t gained focus yet, pressing Alt gives you control so you can use Alt+Tab.
+
+After you resume, Windows chooses which window comes to the front. DeskLink restores the cursor to its previous position and stops the task if it cannot do so.
 
 ## Stop all access
 

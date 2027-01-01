@@ -28,26 +28,49 @@ internal sealed class InterventionDialog : Form
         BackColor = Color.FromArgb(21, 93, 179), ForeColor = Color.White, FlatStyle = FlatStyle.Flat
     };
 
-    private readonly InterventionFocus focus = new(WindowManager.GetForegroundWindow());
+    private readonly InterventionFocus focus = new(WindowManager.GetForegroundWindow(), WindowManager.LockSetForegroundWindow);
     // Show above the shades even if Windows declines our activation request.
     protected override bool ShowWithoutActivation => true;
     internal InterventionKeys Presses { get; }
     internal bool Answered => answer.Task.IsCompleted;
-    internal bool Resuming => !deactivated && Answered && answer.Task.Result.Item1 != InterventionChoice.Deny;
+    internal bool Resuming => !focus.Ended && Answered && answer.Task.Result.Item1 != InterventionChoice.Deny;
     internal void OnLocalInput() => automatic = false;
 
-    internal bool HasForeground => IsHandleCreated && Visible && WindowManager.GetForegroundWindow() == Handle;
+    // Remember a switch even if the keyboard hook is the only observer.
+    private nint ObserveForeground()
+    {
+        var current = WindowManager.GetForegroundWindow();
+        if (focus.Observe(current, Handle)) return current;
+        YieldControl();
+        return 0;
+    }
+
+    internal bool HasForeground => IsHandleCreated && Visible && ObserveForeground() == Handle;
 
     internal bool CanResume(InterventionChoice choice) =>
-        !deactivated && IsHandleCreated && Visible &&
+        IsHandleCreated && Visible &&
         focus.CanResume(WindowManager.GetForegroundWindow(), Handle, choice == InterventionChoice.AutoContinue);
 
     private void YieldControl() => answer.TrySetResult((InterventionChoice.Deny, null));
-    private bool deactivated;
+
+    internal void ClaimForeground()
+    {
+        ObserveForeground();
+        if (!focus.CanClaim) return;
+        WindowManager.SetForegroundWindow(Handle);
+        ObserveForeground();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) focus.Dispose();
+        base.Dispose(disposing);
+    }
 
     internal void Dismiss()
     {
-        answer.TrySetResult((InterventionChoice.Deny, null));
+        focus.Dispose();
+        YieldControl();
         Close();
     }
 
@@ -60,9 +83,9 @@ internal sealed class InterventionDialog : Form
         bool paintedSolid = false;
         animation.Tick += (_, _) =>
         {
-            if (!focus.Observe(WindowManager.GetForegroundWindow(), Handle))
-                YieldControl();
-            else if (automatic && Environment.TickCount64 >= deadline)
+            if (Answered || !IsHandleCreated || !Visible) return;
+            var current = ObserveForeground();
+            if (automatic && current != 0 && Environment.TickCount64 >= deadline)
                 answer.TrySetResult((InterventionChoice.AutoContinue, null));
             else if (!paintedSolid)
             {
@@ -167,16 +190,14 @@ internal sealed class InterventionDialog : Form
         };
         Activated += (_, _) =>
         {
-            if (Visible) focus.Observe(WindowManager.GetForegroundWindow(), Handle);
+            if (Visible) ObserveForeground();
         };
         Deactivate += (_, _) =>
         {
             // WinForms can activate and deactivate the hidden form while
             // creating the screen shades, before it ever owns foreground.
-            if (!focus.WasForeground) return;
-            deactivated = true;
-            YieldControl();
+            if (focus.Deactivate()) YieldControl();
         };
-        FormClosed += (_, _) => answer.TrySetResult((InterventionChoice.Deny, null));
+        FormClosed += (_, _) => YieldControl();
     }
 }

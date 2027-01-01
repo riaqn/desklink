@@ -32,12 +32,15 @@ internal sealed class InterventionKeys(Action ready)
         if (down.Count == 0) ready();
     }
 
-    internal bool AllowKey(uint key, bool up, bool hasForeground, bool altDown)
+    // Before activation, yield on Alt so Windows receives the full Alt+Tab
+    // chord. In the focused dialog, allow AltGr for typing a reason.
+    internal static bool TakesOver(uint key, bool hasForeground) =>
+        key is 0x5B or 0x5C or >= 0xA6 and <= 0xB7 ||
+        (!hasForeground && key is 0x12 or 0xA4 or 0xA5);
+
+    internal bool AllowKey(uint key, bool up, bool hasForeground)
     {
-        // Until click-to-activate, only allow Alt+Tab and releases of keys
-        // already passed to Windows. Alt may be released before Tab.
-        if (!hasForeground && key is not (0xA4 or 0xA5 or 0x12) &&
-            !(key == 0x09 && altDown) && !(up && down.Contains(key))) return false;
+        if (!hasForeground && !(up && down.Contains(key))) return false;
         Observe(key, up);
         return true;
     }

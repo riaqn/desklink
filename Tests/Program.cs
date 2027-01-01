@@ -157,9 +157,7 @@ StartupTests.Run(Check);
 {
     int resumes = 0;
     var keys = new DeskLink.InterventionKeys(() => resumes++);
-    void InDialog(uint key, bool up) => keys.AllowKey(key, up, hasForeground: true, altDown: false);
-    bool BeforeActivation(uint key, bool up = false, bool altDown = false) =>
-        keys.AllowKey(key, up, hasForeground: false, altDown);
+    void InDialog(uint key, bool up) => keys.AllowKey(key, up, hasForeground: true);
     const uint enter = 13, ctrl = 162;
     InDialog(enter, up: true);
     keys.ObserveMouse(0x200, 0);
@@ -188,28 +186,64 @@ StartupTests.Run(Check);
     Check(resumes == 3, "last button release completes Continue");
 
     keys = new(() => resumes++);
-    const uint alt = 0xA4, tab = 0x09;
-    Check(!BeforeActivation(enter) && !BeforeActivation(tab),
-        "before click activation ordinary keys cannot type into the previous app");
-    Check(BeforeActivation(alt) && BeforeActivation(tab, altDown: true) &&
-          BeforeActivation(alt, up: true, altDown: true) && BeforeActivation(tab, up: true),
-        "Alt+Tab passes both releases even when Alt is released first");
+    Check(!keys.AllowKey(enter, false, false) && !keys.AllowKey(0x09, false, false),
+        "before activation ordinary keys cannot type into the previous app");
+    Check(keys.AllowKey(ctrl, false, true) && keys.AllowKey(ctrl, true, false),
+        "release a modifier admitted while the dialog had focus");
     keys.RequestContinue();
-    Check(resumes == 4, "a completed Alt+Tab cannot leave Continue waiting for Tab");
+    Check(resumes == 4, "an admitted modifier release clears the held key");
+    static bool TakesOver(uint key) => DeskLink.InterventionKeys.TakesOver(key, hasForeground: true);
+    Check(new uint[] { 0x5B, 0x5C, 0xA6, 0xAD, 0xB7 }.All(TakesOver),
+        "Windows and browser/media keys request takeover");
+    Check(!new uint[] { ctrl, enter, 0x12, 0xA4, 0xA5 }.Any(TakesOver),
+        "typing a reason with modifiers including AltGr does not trigger takeover");
+    Check(new uint[] { 0x12, 0xA4, 0xA5 }.All(key => DeskLink.InterventionKeys.TakesOver(key, hasForeground: false)),
+        "before activation Alt takes over so the dialog cannot swallow Alt+Tab");
 }
 
 {
     nint app = 10, dialog = 20, other = 30;
-    var focus = new DeskLink.InterventionFocus(app);
-    Check(!focus.WasForeground && focus.Observe(app, dialog) && !focus.WasForeground,
-        "WinForms activation and deactivation without OS focus cannot dismiss the opening dialog");
-    Check(focus.Observe(app, dialog) && focus.Observe(app, dialog), "initial refused activation waits for a click");
-    Check(!focus.CanResume(app, dialog, false), "manual resume requires dialog focus");
-    Check(focus.CanResume(app, dialog, true), "idle countdown can resume over the unchanged app");
-    Check(!focus.CanResume(other, dialog, true), "switching apps before activation prevents automatic resume");
-    Check(focus.Observe(dialog, dialog) && focus.WasForeground && focus.CanResume(dialog, dialog, false), "click activation permits Continue");
-    Check(!focus.CanResume(app, dialog, true), "returning to the old app after activation is focus loss");
-    Check(!new DeskLink.InterventionFocus(0).CanResume(0, dialog, true), "unknown foreground cannot authorize resume");
+    List<uint> calls = [];
+    bool SetLock(uint code) { calls.Add(code); return true; }
+    var focus = new DeskLink.InterventionFocus(app, SetLock);
+    Check(!focus.Deactivate() && focus.Observe(app, dialog) && focus.CanClaim && calls.Count == 0,
+        "WinForms deactivation before the dialog owns focus cannot dismiss it");
+    Check(!focus.CanResume(app, dialog, false) && focus.CanResume(app, dialog, true),
+        "the idle countdown can resume over an unchanged app if Windows declined activation");
+    Check(focus.Observe(dialog, dialog) && focus.CanResume(dialog, dialog, false) && calls is [1],
+        "the dialog requests the Windows foreground lock once on activation");
+    Check(focus.Observe(0, dialog) && !focus.CanClaim && !focus.CanResume(0, dialog, true) &&
+        focus.CanResume(dialog, dialog, true) && calls is [1],
+        "a transient unknown foreground cannot authorize resume or release the lock");
+    Check(focus.Deactivate() && calls is [1, 2], "losing foreground immediately gives control to the user");
+    Check(!focus.Observe(dialog, dialog) && !focus.CanClaim && !focus.CanResume(dialog, dialog, false) &&
+        !focus.CanResume(dialog, dialog, true), "refocus cannot undo takeover or revive a queued Continue");
+    focus.Dispose();
+    Check(calls is [1, 2], "takeover releases the lock exactly once and never relocks");
+
+    calls.Clear();
+    using (var missed = new DeskLink.InterventionFocus(app, SetLock))
+    {
+        missed.Observe(dialog, dialog);
+        Check(!missed.CanResume(app, dialog, false) && !missed.CanResume(dialog, dialog, true),
+            "returning to the old app without a Deactivate event also ends the decision");
+    }
+    Check(calls is [1, 2], "observed focus loss unlocks once");
+
+    calls.Clear();
+    using (var refused = new DeskLink.InterventionFocus(app, code => { calls.Add(code); return false; }))
+    {
+        Check(refused.Observe(dialog, dialog) && !refused.Observe(other, dialog) &&
+            !refused.Observe(dialog, dialog), "a refused lock still enforces takeover on app switch");
+    }
+    Check(calls is [1], "no unlock without a successful lock");
+    calls.Clear();
+    using (var delayed = new DeskLink.InterventionFocus(app, SetLock))
+        Check(!delayed.Observe(other, dialog) && !delayed.CanClaim && !delayed.CanResume(dialog, dialog, false) && calls.Count == 0,
+            "switching apps before activation ends the decision without claiming foreground");
+    using (var accepted = new DeskLink.InterventionFocus(app, SetLock))
+        Check(accepted.CanResume(dialog, dialog, false), "a focused dialog can resume normally");
+    Check(calls is [1, 2], "normal dismissal releases the lock");
 }
 
 var secret = Settings.GenerateToken();

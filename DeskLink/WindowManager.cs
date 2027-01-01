@@ -16,11 +16,13 @@ internal static class WindowManager
     [DllImport("user32.dll")] private static extern bool IsZoomed(nint window);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Rect rect);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flag);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(nint window, StringBuilder text, int count);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] internal static extern bool LockSetForegroundWindow(uint code);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after,
         int x, int y, int width, int height, uint flags);
@@ -28,6 +30,12 @@ internal static class WindowManager
     [DllImport("user32.dll")] internal static extern nint MonitorFromPoint(Point point, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(
         nint window, uint attribute, out int value, int size);
+
+    internal static bool SameThreadAt(Point point, nint window)
+    {
+        var target = GetWindowThreadProcessId(WindowFromPoint(point), out _);
+        return target != 0 && target == GetWindowThreadProcessId(window, out _);
+    }
 
     private static bool Available(nint window, out uint pid)
     {

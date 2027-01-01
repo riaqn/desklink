@@ -70,7 +70,7 @@ internal sealed partial class ForegroundHost
             if (decision.IsFinished) return;
             form.Show();
             if (decision.IsFinished) return;
-            WindowManager.SetForegroundWindow(form.Handle);
+            form.ClaimForeground();
             foreach (var shade in shades) shade.ShowTint();
             dialog = form;
             var (choice, note) = await form.DecideAsync();
@@ -80,13 +80,13 @@ internal sealed partial class ForegroundHost
                 comment = note;
                 return;
             }
-            if (!form.CanResume(choice)) return;
-
-            // Resume interception before dismissing the dialog. Windows
-            // chooses the next foreground window without our intervention.
-            dialog = null;
+            // Block input through teardown and cursor restoration. Check focus
+            // right before dismissal, since disposing a shade can dispatch events.
             RemoveShades();
-            form.Hide();
+            if (decision.IsFinished) return;
+            if (!form.CanResume(choice)) return;
+            dialog = null;
+            form.Dismiss();
             if (decision.IsFinished) return;
             Input.MouseAction(new DeskLink.Api.Mouse("move", cursor.X, cursor.Y), CancellationToken.None);
             if (choice == InterventionChoice.Continue)
